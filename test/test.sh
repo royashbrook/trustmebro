@@ -573,5 +573,21 @@ tmbs insert "$qa" html https://ok.test/html >/dev/null 2>&1
 same "$qa" "$(printf '<!DOCTYPE html>\n<p><a href="https://ok.test/html">html</a> is a format.</p>')" && ok "insert skips the doctype" || bad "insert wrote into the doctype (got: $(cat "$qa"))"
 rm -f "$qa"
 
+# a bare url runs to the end of what a url can hold: an apostrophe does not cut it short
+bu="$fix/bu.md"
+printf "see https://example.org/O'Reilly then Reilly.\n" > "$bu"
+tmbs insert "$bu" Reilly https://ok.test/r >/dev/null 2>&1
+same "$bu" "see https://example.org/O'Reilly then [Reilly](https://ok.test/r)." && ok "insert skips a bare url that holds an apostrophe" || bad "insert cut a bare url at an apostrophe (got: $(cat "$bu"))"
+printf "see https://example.org/O'Reilly now.\n" > "$bu"
+tmbs insert "$bu" Reilly https://ok.test/r >/dev/null 2>&1 && bad "insert wrapped a term found only after an apostrophe in a bare url" || ok "insert refuses a term found only after an apostrophe in a bare url"
+same "$bu" "see https://example.org/O'Reilly now." && ok "bare url with an apostrophe left intact" || bad "insert corrupted a bare url with an apostrophe (got: $(cat "$bu"))"
+# brackets, commas and letters outside ascii are part of a bare url as well
+printf 'see https://en.example/wiki/Raft_(algorithm),v2 and https://ja.example/wiki/日本 then algorithm v2 日本.\n' > "$bu"
+tmbs insert "$bu" algorithm https://ok.test/a >/dev/null 2>&1
+tmbs insert "$bu" v2 https://ok.test/v >/dev/null 2>&1
+tmbs insert "$bu" 日本 https://ok.test/j >/dev/null 2>&1
+same "$bu" 'see https://en.example/wiki/Raft_(algorithm),v2 and https://ja.example/wiki/日本 then [algorithm](https://ok.test/a) [v2](https://ok.test/v) [日本](https://ok.test/j).' && ok "insert skips brackets, commas and non-ascii letters in a bare url" || bad "insert cut a bare url (got: $(cat "$bu"))"
+rm -f "$bu"
+
 echo "# done. failures: $fails"
 [ "$fails" -eq 0 ]

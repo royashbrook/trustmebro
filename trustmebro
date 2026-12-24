@@ -372,7 +372,7 @@ function protSplit(text) {
     + '|<head\\b[^>]*>.*?<\\/head>|<title\\b[^>]*>.*?<\\/title>'            // html that holds text which is not prose:
     + '|<style\\b[^>]*>.*?<\\/style>|<script\\b[^>]*>.*?<\\/script>'        //   the head, a title, css, script
     + '|' + TMB_TAG                                                         // any html tag (<img>, </p>, <!doctype>, ...) + autolinks <http..>
-    + '|https?:\\/\\/[^\\s<>"\']+'                                          // a bare url
+    + '|https?:\\/\\/[^\\s<>"]+'                                            // a bare url, to the end of what a url can hold: it stops only at whitespace, < > or a double quote (an apostrophe, brackets and commas are url characters)
     + ')', 'ims');
   const parts = text.split(prot); // odd indices = protected (code or existing link)
   return prefix ? ['', prefix].concat(parts) : parts; // leading frontmatter (if any) is a protected token
