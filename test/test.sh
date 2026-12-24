@@ -643,5 +643,49 @@ printf '%s' "$swout" | grep -q 'DELETED.*caf' && bad "sweep called an edited non
 printf '%s' "$swout" | grep -q 'PROSE-CHANGED  my post.md' && ok "sweep checks a file with a space in its name" || bad "sweep mishandled a file name with a space (got: $swout)"
 git -C "$fix" checkout -q 'café.html' 'my post.md'
 
+# ---- html links: the opening tag is read with the one tag rule, and only an attribute named href counts ----
+la="$fix/la.html"
+# <file> <opening tag>: the output is as well-formed as the input: quotes still pair up, the opening tag is
+# there byte for byte, and the anchor is still closed
+anchor_ok() {
+  local dq sq
+  dq="$(tr -cd '"' < "$1" | wc -c)"; sq="$(tr -cd "'" < "$1" | wc -c)"
+  [ $((dq % 2)) -eq 0 ] && [ $((sq % 2)) -eq 0 ] && grep -qF -- "$2" "$1" && grep -q '</a>$' "$1"
+}
+n=0
+for open in \
+  '<a href="https://ok.test">' \
+  '<a href="https://ok.test" title="a > b">' \
+  '<a href="https://ok.test" title="a >https://hint.test">' \
+  '<a data-href="https://hint.test" href="https://ok.test">' \
+  '<a data-href="https://hint.test" href="https://ok.test" title="a > b">' \
+  '<a data-href="https://hint.test" href="https://ok.test" title="a >https://hint.test">' \
+  "<a title='a > b' HREF='https://ok.test'>" \
+  '<a xlink:href="https://hint.test" title="href=https://hint.test" href=https://ok.test>'
+do
+  n=$((n+1))
+  printf '%s\n' "${open}https://old.test</a>" > "$la"
+  "$TMB" lint "$la" >/dev/null 2>&1 && bad "lint missed html half-fix shape $n: $open" || ok "lint flags html half-fix shape $n"
+  "$TMB" lint "$la" --fix >/dev/null 2>&1
+  same "$la" "${open}https://ok.test</a>" && ok "lint --fix syncs shape $n to its real href" || bad "lint --fix shape $n (got: $(cat "$la"))"
+  anchor_ok "$la" "$open" && ok "lint --fix output for shape $n is still well-formed" || bad "lint --fix wrote broken html for shape $n (got: $(cat "$la"))"
+done
+# an attribute that only looks like href is not one: no href, so not a link to check or rewrite
+for open in '<a data-href="https://hint.test">' '<a name="x" title="href=https://hint.test">'; do
+  n=$((n+1))
+  printf '%s\n' "${open}https://old.test</a>" > "$la"
+  "$TMB" lint "$la" >/dev/null 2>&1 && ok "lint ignores an anchor with no real href ($n)" || bad "lint read a look-alike as href ($n): $open"
+  "$TMB" lint "$la" --fix >/dev/null 2>&1
+  same "$la" "${open}https://old.test</a>" && ok "lint --fix leaves an anchor with no real href alone ($n)" || bad "lint --fix rewrote from a look-alike href ($n) (got: $(cat "$la"))"
+done
+# an opening tag that cannot be read (a quote that never closes) is left byte for byte and reported
+printf '%s\n' '<p><a href="https://ok.test title=x>https://old.test</a> and <a href="https://ok.test">https://old.test</a></p>' > "$la"
+out="$("$TMB" lint "$la" --fix 2>&1)"
+same "$la" '<p><a href="https://ok.test title=x>https://old.test</a> and <a href="https://ok.test">https://ok.test</a></p>' && ok "lint --fix leaves an unreadable tag untouched and fixes the one after it" || bad "lint --fix guessed at an unreadable tag (got: $(cat "$la"))"
+printf '%s' "$out" | grep -q 'could not be read' && ok "lint reports a tag it could not read" || bad "lint was silent about an unreadable tag (out: $out)"
+jout="$("$TMB" lint "$la" --json 2>/dev/null)"
+printf '%s' "$jout" | grep -q '"unreadable":1' && ok "lint --json counts the unreadable tag" || bad "lint --json unreadable count (got: $jout)"
+rm -f "$la"
+
 echo "# done. failures: $fails"
 [ "$fails" -eq 0 ]

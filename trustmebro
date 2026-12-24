@@ -77,7 +77,35 @@ const TMB_CR = /<!--.*?-->|<pre\b[^>]*>.*?<\/pre>|<code\b[^>]*>.*?<\/code>|(?:`{
 // right after "=", so a stray apostrophe (title=it's) cannot swallow the text that follows. the second
 // alternative is the plain first-">" rule, for a tag whose quotes never close. the letter after "<" keeps
 // math prose like "0 < n ... 2 > x" from reading as a tag. ----
-const TMB_TAG = '<[\\/!?]?[a-zA-Z](?:=\\s*"[^"]*"|=\\s*\'[^\']*\'|[^>"\'])*>|<[\\/!?]?[a-zA-Z][^>]*>';
+const TMB_ATTRS = '(?:=\\s*"[^"]*"|=\\s*\'[^\']*\'|[^>"\'])*';   // the rule itself: what may sit between a tag's name and its closing ">"
+const TMB_TAG = '<[\\/!?]?[a-zA-Z]' + TMB_ATTRS + '>|<[\\/!?]?[a-zA-Z][^>]*>';
+// ---- html links, built on that same rule and shared by lint (scan + fix), prove and insert ----
+const TMB_A_OPEN = '<a(?=[\\s/>])' + TMB_ATTRS + '>';              // an opening <a ..> that reads cleanly
+const TMB_A_ROUGH = '<a(?=[\\s/>])[^>]*>';                         // one that does not (a quote never closes)
+// lint + prove: groups are (open)(label)(close) for a readable link, or (open) alone for an unreadable one.
+// an unreadable link is never rewritten and never guessed at: it is left as written and reported.
+const TMB_ANCHOR = '(' + TMB_A_OPEN + ')(.*?)(<\\/a\\s*>)|(?!' + TMB_A_OPEN + ')(' + TMB_A_ROUGH + ')';
+// insert only needs to know where a link starts and ends, so it takes either kind whole.
+const TMB_A_WHOLE = '<a(?=[\\s/>])(?:' + TMB_ATTRS + '|[^>]*)>.*?<\\/a\\s*>';
+
+// the value of the attribute named exactly href (any case) in an opening <a ..> tag. data-href, xlink:href
+// and the letters "href" inside another attribute's value are not it. returns '' when there is no href, and
+// null when the attributes do not parse (then the caller leaves the link alone).
+function anchorHref(open) {
+  const body = open.slice(2, -1);
+  const attr = /\s*(?:\/\s*$|([^\s"'<>\/=]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'<>`]+)))?)/y;
+  let pos = 0, href;
+  while (pos < body.length) {
+    attr.lastIndex = pos;
+    const m = attr.exec(body);
+    if (!m || attr.lastIndex === pos) { if (/^\s*$/.test(body.slice(pos))) break; return null; }
+    pos = attr.lastIndex;
+    if (m[1] && m[1].toLowerCase() === 'href' && href === undefined) href = m[2] ?? m[3] ?? m[4] ?? '';
+  }
+  return href || '';
+}
+// a link label with its tags taken out: what the reader sees
+function labelText(t) { return t.replace(new RegExp(TMB_TAG, 'g'), ''); }
 function maskCode(s) { return s.replace(new RegExp(TMB_CR, 'gs'), ''); }
 function escapeRegex(s) { return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'); }
 
@@ -302,8 +330,15 @@ function lintScan(f) {
   let m;
   const reMd = /(?<!\!)\[([^\]]*)\]\(((?:[^()\s]|\([^()\s]*\))+)\)/g;
   while ((m = reMd.exec(masked))) { const t = m[1].trim(), h = m[2]; if (halfFix(t, h)) out.push({ text: t, href: h }); }
-  const reHtml = /<a\b[^>]*?href\s*=\s*(["']?)([^"'\s>]+)\1[^>]*>(.*?)<\/a>/gis;
-  while ((m = reHtml.exec(masked))) { const h = m[2]; const t = m[3].replace(/<[^>]*>/gs, '').trim(); if (halfFix(t, h)) out.push({ text: t, href: h }); }
+  const reHtml = new RegExp(TMB_ANCHOR, 'gis');
+  out.unreadable = 0;   // html links whose opening tag could not be read: not checked, counted so the caller can say so
+  while ((m = reHtml.exec(masked))) {
+    const h = m[4] !== undefined ? null : anchorHref(m[1]);
+    if (h === null) { out.unreadable++; continue; }
+    if (!h) continue;   // no href: not a link
+    const t = labelText(m[2]).trim();
+    if (halfFix(t, h)) out.push({ text: t, href: h });
+  }
   return out;
 }
 
@@ -317,27 +352,30 @@ function cmdLint(args) {
     let s = fs.readFileSync(f, 'utf8');
     const cr = new RegExp('(' + TMB_CR + ')|(?<!\\!)\\[([^\\]]*)\\]\\(((?:[^()\\s]|\\([^()\\s]*\\))+)\\)', 'gs');
     s = s.replace(cr, (m, c, t, h) => c !== undefined ? c : (halfFix(t, h) ? `[${h}](${h})` : `[${t}](${h})`));
-    const ch = new RegExp('(' + TMB_CR + ')|(<a\\b[^>]*?href\\s*=\\s*["\']?)([^"\'\\s>]+)(["\']?[^>]*>)(.*?)(</a>)', 'gis');
-    s = s.replace(ch, (m, c, p, h, mid, t, q) => {
-      if (c !== undefined) return c;
-      const tt = t.replace(/<[^>]*>/gs, '');
+    const ch = new RegExp('(' + TMB_CR + ')|' + TMB_ANCHOR, 'gis');
+    s = s.replace(ch, (m, c, open, t, close) => {
+      if (c !== undefined || open === undefined) return m;   // code, or a link whose opening tag could not be read
+      const h = anchorHref(open);
+      if (!h) return m;
+      const tt = labelText(t);
       if (!halfFix(tt, h)) return m;
       // only a plain-text label is rewritten. one that holds markup (an image, a <b>) is left as written:
       // replacing the label would delete that markup. it stays a reported half-fix, to be fixed by hand.
       if (tt !== t) { skipped++; return m; }
-      return `${p}${h}${mid}${h}${q}`;
+      return open + h + close;   // the opening tag and the closing tag go back byte for byte; only the label changes
     });
     fs.writeFileSync(f, s);
     fixed = before - lintScan(f).length;
   }
   const out = lintScan(f);
   if (JSON_OUT) {
-    const extra = FIX ? { skipped } : {};
+    const extra = Object.assign(FIX ? { skipped } : {}, { unreadable: out.unreadable });
     if (out.length === 0) { process.stdout.write(JSON.stringify(Object.assign({ clean: true, fixed }, extra, { offenders: [] })) + '\n'); return 0; }
     process.stdout.write(JSON.stringify(Object.assign({ clean: false, fixed }, extra, { offenders: out })) + '\n'); return 1;
   }
   if (FIX) process.stdout.write(`lint --fix: ${f} , synced ${fixed} url-as-text half-fix(es) to their href.\n`);
   if (skipped) process.stderr.write(`lint --fix: left ${skipped} link(s) as written , the label holds markup (an image or another tag) next to the url, and rewriting it would delete that. fix by hand.\n`);
+  if (out.unreadable) process.stderr.write(`lint: ${f} , ${out.unreadable} html link(s) have an opening tag that could not be read (a quote that never closes, or an attribute that does not parse) , left as written and NOT checked. look at them by hand.\n`);
   if (out.length === 0) { if (!FIX) process.stdout.write(`lint: ${f} , clean (no url-as-visible-text half-fixes).\n`); return 0; }
   process.stderr.write(`lint: ${f} , a link shows a url as its visible text that differs from its href (run --fix, or sync manually):\n`);
   process.stderr.write(out.map(o => `  half-fix: ${o.text}  ->  ${o.href}`).join('\n') + '\n');
