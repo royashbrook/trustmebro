@@ -486,5 +486,14 @@ tmbs insert "$ih" raft https://ok.test/raft >/dev/null 2>&1
 same "$ih" "$(printf '<html><head><title>raft explained</title></head>\n<body><style>.raft{color:red}</style><script>var raft = 1;</script>\n<p><a href="https://ok.test/raft">raft</a> is nice.</p></body></html>')" && ok "insert skips <title>, <style> and <script>" || bad "insert linked inside title/style/script (got: $(cat "$ih"))"
 rm -f "$ih"
 
+# insert says so when the url it verified landed somewhere else (verify already did)
+rd="$fix/rd.md"; printf 'the widget works.\n' > "$rd"
+out="$(tmbs insert "$rd" widget https://moved.test/old 2>&1)"
+printf '%s' "$out" | grep -q 'redirected to https://landing.test/home' && ok "insert notes a redirected url" || bad "insert hid a redirect (got: $out)"
+printf 'the widget works.\n' > "$rd"
+out="$(tmbs insert "$rd" widget https://ok.test/w 2>&1)"
+printf '%s' "$out" | grep -q 'redirected' && bad "insert reported a redirect that did not happen" || ok "insert is quiet when the url did not redirect"
+rm -f "$rd"
+
 echo "# done. failures: $fails"
 [ "$fails" -eq 0 ]

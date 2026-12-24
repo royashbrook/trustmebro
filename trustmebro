@@ -380,8 +380,9 @@ async function cmdInsert(args) {
   let n = 0;
   for (let i = 0; i < parts.length; i++) { if (i % 2) continue; const mm = parts[i].match(q); if (mm) n += mm.length; }
   if (n < 1) die(`insert: '${phrase}' not found in citable prose in ${f} (it may appear only inside code, an existing link, or a longer word, none of which trustmebro will touch)`);
-  const { code } = await probe(url);
+  const { code, final } = await probe(url);
   if (code !== '200') die(`insert: ${url} -> HTTP ${code} (${codehint(code)}) , not inserting an unverified link`);
+  const redir = (final && norm(final) !== norm(url)) ? final : '';
   const html = /\.html?$/.test(f);
   const repl = html ? `<a href="${url}">${phrase}</a>` : `[${phrase}](${url})`;
   let done = false;
@@ -392,6 +393,7 @@ async function cmdInsert(args) {
   }
   fs.writeFileSync(f, parts.join(''));
   process.stdout.write(`insert: wrapped "${phrase}" -> ${url} in ${f}\n`);
+  if (redir) process.stderr.write(`insert: note , ${url} redirected to ${redir} , open the final page and confirm it still means the term (a dead page often redirects to a home page).\n`);
   if (n > 1) process.stderr.write(`insert: note , "${phrase}" has ${n} citable occurrences; linked the FIRST. pass a longer unique phrase to target another.\n`);
   return 0;
 }
