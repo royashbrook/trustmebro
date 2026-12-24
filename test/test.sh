@@ -517,5 +517,23 @@ else ok "prove diff without a diff command (skipped, git does not run from a bar
 rm -rf "$nb"
 git -C "$fix" checkout -q pimg.md
 
+# lint: a label that only STARTS with a url has real words in it. not a half-fix, and --fix must not eat it
+lb="$fix/label.md"
+printf '[https://x.example (the spec, section 4)](https://y.example/abc)\n' > "$lb"
+"$TMB" lint "$lb" >/dev/null 2>&1 && ok "lint: a label that starts with a url is not a half-fix" || bad "lint flagged a label with words in it"
+"$TMB" lint "$lb" --fix >/dev/null 2>&1
+same "$lb" '[https://x.example (the spec, section 4)](https://y.example/abc)' && ok "lint --fix keeps the words of a label that starts with a url" || bad "lint --fix deleted words (got: $(cat "$lb"))"
+printf '<a href="https://y.example/abc">https://x.example (the spec)</a>\n' > "$lb"
+"$TMB" lint "$lb" --fix >/dev/null 2>&1
+same "$lb" '<a href="https://y.example/abc">https://x.example (the spec)</a>' && ok "lint --fix keeps the words of an html label too" || bad "lint --fix deleted html words (got: $(cat "$lb"))"
+# a lone trailing slash is not a mismatch
+printf '[https://x.example](https://x.example/) and <a href="https://z.example">https://z.example/</a>\n' > "$lb"
+"$TMB" lint "$lb" >/dev/null 2>&1 && ok "lint: a trailing-slash-only difference is not a half-fix" || bad "lint flagged a trailing-slash-only difference"
+# --fix repairs the leading-whitespace half-fix that lint reports
+printf 'see [ https://shown.example](https://real.example) ok.\n' > "$lb"
+"$TMB" lint "$lb" --fix >/dev/null 2>&1
+same "$lb" 'see [https://real.example](https://real.example) ok.' && ok "lint --fix repairs a leading-whitespace half-fix" || bad "lint --fix left a half-fix it reports (got: $(cat "$lb"))"
+rm -f "$lb"
+
 echo "# done. failures: $fails"
 [ "$fails" -eq 0 ]

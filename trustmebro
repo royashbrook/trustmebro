@@ -274,14 +274,22 @@ function cmdProve(args) {
 }
 
 // ---- lint: the url-as-text half-fix ----
+// a half-fix = the visible text is NOTHING BUT a url, and that url is not the href. text that merely starts
+// with a url ("https://x.example (the spec, section 4)") is a label with words in it, never rewritten; and a
+// lone trailing slash is not a difference a reader can see.
+function halfFix(t, h) {
+  t = t.trim();   // md renders link text trimmed, so " https://x" IS a url-as-text half-fix
+  return /^https?:\/\/\S+$/.test(t) && t.replace(/\/$/, '') !== h.replace(/\/$/, '');
+}
+
 function lintScan(f) {
   const masked = maskCode(fs.readFileSync(f, 'utf8'));
   const out = [];
   let m;
   const reMd = /(?<!\!)\[([^\]]*)\]\(((?:[^()\s]|\([^()\s]*\))+)\)/g;
-  while ((m = reMd.exec(masked))) { const t = m[1].trim(), h = m[2]; if (/^https?:\/\//.test(t) && t !== h) out.push({ text: t, href: h }); }   // trim: md renders link text trimmed, so " https://x" IS a url-as-text half-fix
+  while ((m = reMd.exec(masked))) { const t = m[1].trim(), h = m[2]; if (halfFix(t, h)) out.push({ text: t, href: h }); }
   const reHtml = /<a\b[^>]*?href\s*=\s*(["']?)([^"'\s>]+)\1[^>]*>(.*?)<\/a>/gis;
-  while ((m = reHtml.exec(masked))) { const h = m[2]; const t = m[3].replace(/<[^>]*>/gs, '').trim(); if (/^https?:\/\//.test(t) && t !== h) out.push({ text: t, href: h }); }
+  while ((m = reHtml.exec(masked))) { const h = m[2]; const t = m[3].replace(/<[^>]*>/gs, '').trim(); if (halfFix(t, h)) out.push({ text: t, href: h }); }
   return out;
 }
 
@@ -294,12 +302,12 @@ function cmdLint(args) {
     const before = lintScan(f).length;
     let s = fs.readFileSync(f, 'utf8');
     const cr = new RegExp('(' + TMB_CR + ')|(?<!\\!)\\[([^\\]]*)\\]\\(((?:[^()\\s]|\\([^()\\s]*\\))+)\\)', 'gs');
-    s = s.replace(cr, (m, c, t, h) => c !== undefined ? c : ((/^https?:\/\//.test(t) && t !== h) ? `[${h}](${h})` : `[${t}](${h})`));
+    s = s.replace(cr, (m, c, t, h) => c !== undefined ? c : (halfFix(t, h) ? `[${h}](${h})` : `[${t}](${h})`));
     const ch = new RegExp('(' + TMB_CR + ')|(<a\\b[^>]*?href\\s*=\\s*["\']?)([^"\'\\s>]+)(["\']?[^>]*>)(.*?)(</a>)', 'gis');
     s = s.replace(ch, (m, c, p, h, mid, t, q) => {
       if (c !== undefined) return c;
       const tt = t.replace(/<[^>]*>/gs, '');
-      return (/^https?:\/\//.test(tt) && tt !== h) ? `${p}${h}${mid}${h}${q}` : `${p}${h}${mid}${t}${q}`;
+      return halfFix(tt, h) ? `${p}${h}${mid}${h}${q}` : `${p}${h}${mid}${t}${q}`;
     });
     fs.writeFileSync(f, s);
     fixed = before - lintScan(f).length;
