@@ -228,14 +228,22 @@ function cmdLinks(args) {
 // ---- prove: reduce a doc to reader-visible prose, compare to a ref ----
 function strip(text) {
   const parts = text.split(new RegExp('(' + TMB_CR + ')', 's')); // odd indices = code regions, verbatim
-  const tok = t => t.replace(/https?:\/\/[^\s<>"]+/g, '<URL>');
+  // a url shown as a link's text is markup; a url inside a tag in that text (an <img src>) is content, kept as written
+  const tok = t => t.replace(new RegExp('(' + TMB_TAG + ')|https?:\\/\\/[^\\s<>"]+', 'g'), (m, tag) => tag ? tag : '<URL>');
+  // an image's target is content wherever the image sits. a reference definition is link markup unless an
+  // image uses it (![alt][ref], ![ref][] or ![ref]): then its target is the image file, and it stays as written.
+  const label = s => s.trim().replace(/\s+/g, ' ').toLowerCase();
+  const imgRefs = new Set();
+  for (let i = 0; i < parts.length; i += 2) {
+    for (const m of parts[i].matchAll(/!\[([^\]]*)\](?:\[([^\]]*)\])?(?!\()/g)) imgRefs.add(label(m[2] || m[1]));
+  }
   for (let i = 0; i < parts.length; i++) {
     if (i % 2) continue;
     parts[i] = parts[i]
       .replace(/\[(!\[[^\]]*\]\([^)]*\))\]\((?:[^()\s]|\([^()\s]*\))*\)/g, '$1')        // linked image -> the image (the link around it is markup)
       .replace(/(?<!!)\[([^\]]*)\]\((?:[^()\s]|\([^()\s]*\))*\)/g, (m, t) => tok(t))   // inline link -> visible text. an image is content, not link markup: it stays as written
       .replace(/<a\b[^>]*?>(.*?)<\/a>/gis, (m, t) => tok(t))                       // html anchor -> visible text
-      .replace(/^([ ]{0,3}\[[^\]]+\]:[ \t]+)\S+/gm, '$1<URL>');                    // ref-def target: markup
+      .replace(/^([ ]{0,3}\[([^\]]+)\]:[ \t]+)\S+/gm, (m, pre, ref) => imgRefs.has(label(ref)) ? m : pre + '<URL>');   // ref-def target: markup, unless an image uses it
   }
   return parts.join('').replace(/\n+$/, '');   // drop trailing newline(s) so a pure EOF-newline delta (editors add one on save) isn't a false PROSE-CHANGED (perl's $() did this)
 }

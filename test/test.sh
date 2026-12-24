@@ -606,5 +606,29 @@ printf '<a href="https://new.example/y">https://old.example/x</a>\n' > "$lm"
 same "$lm" '<a href="https://new.example/y">https://new.example/y</a>' && ok "lint --fix repairs a plain-text html label" || bad "lint --fix left a plain html half-fix (got: $(cat "$lm"))"
 rm -f "$lm"
 
+# prove + sweep: an image's target is content wherever the image sits
+printf '<a href="https://ok.test/page"><img src="https://img.test/old.png"></a>\n' > "$fix/pa.html"
+printf '![cat][catpic] and ![dog][] and ![bird] and [docs][d]\n\n[catpic]: https://img.test/old-cat.png\n[dog]: https://img.test/old-dog.png\n[bird]: https://img.test/old-bird.png\n[d]: https://docs.test/old\n' > "$fix/pr.md"
+printf 'see [<img src="https://img.test/old.png">](https://ok.test/page) here.\n' > "$fix/pm.md"
+git -C "$fix" add pa.html pr.md pm.md; git -C "$fix" commit -qm imgtargets
+pabase="$(git -C "$fix" rev-parse HEAD)"
+# controls: repointing the links themselves is still only link markup
+perl -i -pe 's#ok.test/page#ok.test/other#' "$fix/pa.html" "$fix/pm.md"
+perl -i -pe 's#docs.test/old#docs.test/new#' "$fix/pr.md"
+{ "$TMB" prove "$fix/pa.html" >/dev/null 2>&1 && "$TMB" prove "$fix/pr.md" >/dev/null 2>&1 && "$TMB" prove "$fix/pm.md" >/dev/null 2>&1; } && ok "prove passes when only the link around an image is repointed" || bad "prove should pass a repointed link around an image"
+git -C "$fix" checkout -q pa.html pr.md pm.md
+perl -i -pe 's#old.png#new.png#' "$fix/pa.html"
+"$TMB" prove "$fix/pa.html" >/dev/null 2>&1 && bad "prove passed a swapped image src inside an html anchor" || ok "prove fails when an image src inside an html anchor changes"
+perl -i -pe 's#old.png#new.png#' "$fix/pm.md"
+"$TMB" prove "$fix/pm.md" >/dev/null 2>&1 && bad "prove passed a swapped html image inside a markdown link" || ok "prove fails when an html image inside a markdown link changes"
+for kind in cat dog bird; do
+  git -C "$fix" checkout -q pr.md
+  perl -i -pe "s#old-$kind#new-$kind#" "$fix/pr.md"
+  "$TMB" prove "$fix/pr.md" >/dev/null 2>&1 && bad "prove passed a swapped reference definition behind an image ($kind)" || ok "prove fails when the reference definition behind an image changes ($kind)"
+done
+swout="$("$TMB" sweep "$fix" "$pabase" 2>/dev/null)"; rc=$?
+{ [ "$rc" -ne 0 ] && printf '%s' "$swout" | grep -q 'PROSE-CHANGED  pa.html' && printf '%s' "$swout" | grep -q 'PROSE-CHANGED  pr.md' && printf '%s' "$swout" | grep -q 'PROSE-CHANGED  pm.md'; } && ok "sweep catches the swapped image targets" || bad "sweep passed swapped image targets (got: $swout)"
+git -C "$fix" checkout -q pa.html pr.md pm.md
+
 echo "# done. failures: $fails"
 [ "$fails" -eq 0 ]
