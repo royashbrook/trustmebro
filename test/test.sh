@@ -404,5 +404,44 @@ grep -q -- '--json --fix' "$fix/.tmb-flags.md" 2>/dev/null && ok "-- escapes fla
 # without --, the greedy scan strips them (documented behavior, the reason this escape exists)
 rm -f "$fix/.tmb-flags.md"
 
+# ---- insert: where a link may and may not go (all against the stubbed fetch) ----
+# same <file> <expected content> check for every case below
+same() { [ "$(cat "$1")" = "$2" ]; }
+iw="$fix/iw.md"
+
+# a term that is a substring of a longer word is not a match: skip "last", wrap the real word
+printf 'The last raft post. an ast is a tree.\n' > "$iw"
+tmbs insert "$iw" ast https://ok.test/ast >/dev/null 2>&1
+same "$iw" 'The last raft post. an [ast](https://ok.test/ast) is a tree.' && ok "insert skips a substring of a longer word" || bad "insert linked inside a word (got: $(cat "$iw"))"
+# only inside longer words -> refuse, file untouched
+printf 'the last broadcast was fastest.\n' > "$iw"
+out="$(tmbs insert "$iw" ast https://ok.test/ast 2>&1)"; rc=$?
+{ [ "$rc" -ne 0 ] && printf '%s' "$out" | grep -q 'longer word' && same "$iw" 'the last broadcast was fastest.'; } && ok "insert refuses a term found only inside longer words" || bad "insert should refuse a substring-only term (rc=$rc got: $(cat "$iw"))"
+# letters with accents and digits count as word characters too
+printf 'a café1 and a naïve cafés, then café.\n' > "$iw"
+tmbs insert "$iw" café https://ok.test/c >/dev/null 2>&1
+same "$iw" 'a café1 and a naïve cafés, then [café](https://ok.test/c).' && ok "insert word edges cover accents and digits" || bad "insert word edge (got: $(cat "$iw"))"
+# a phrase that starts or ends with punctuation still matches
+printf 'we write C++ and .NET daily.\n' > "$iw"
+tmbs insert "$iw" 'C++' https://ok.test/cpp >/dev/null 2>&1
+tmbs insert "$iw" '.NET' https://ok.test/net >/dev/null 2>&1
+same "$iw" 'we write [C++](https://ok.test/cpp) and [.NET](https://ok.test/net) daily.' && ok "insert matches a phrase with punctuation at its edge" || bad "insert punctuation-edge phrase (got: $(cat "$iw"))"
+# a term at the very start and at the very end of the document (no trailing newline)
+printf 'raft keeps the log in order' > "$iw"
+tmbs insert "$iw" raft https://ok.test/raft >/dev/null 2>&1
+same "$iw" '[raft](https://ok.test/raft) keeps the log in order' && ok "insert wraps a term at the start of the document" || bad "insert at start (got: $(cat "$iw"))"
+printf 'the log is kept in order by raft' > "$iw"
+tmbs insert "$iw" raft https://ok.test/raft >/dev/null 2>&1
+same "$iw" 'the log is kept in order by [raft](https://ok.test/raft)' && ok "insert wraps a term at the end of the document" || bad "insert at end (got: $(cat "$iw"))"
+# the same term twice: the first is wrapped, the second is left, and a note says so
+printf 'raft is simple. raft is also strict.\n' > "$iw"
+out="$(tmbs insert "$iw" raft https://ok.test/raft 2>&1)"
+{ same "$iw" '[raft](https://ok.test/raft) is simple. raft is also strict.' && printf '%s' "$out" | grep -q '2 citable occurrences'; } && ok "insert wraps only the first of two and notes the second" || bad "insert twice (got: $(cat "$iw") / $out)"
+# a dead url is refused and the file is left alone
+printf 'raft is simple.\n' > "$iw"
+tmbs insert "$iw" raft https://dead.test/raft >/dev/null 2>&1 && bad "insert accepted a dead url" || ok "insert refuses a dead url"
+same "$iw" 'raft is simple.' && ok "a refused insert leaves the file alone" || bad "refused insert changed the file"
+rm -f "$iw"
+
 echo "# done. failures: $fails"
 [ "$fails" -eq 0 ]

@@ -356,16 +356,25 @@ function protSplit(text) {
   return prefix ? ['', prefix].concat(parts) : parts; // leading frontmatter (if any) is a protected token
 }
 
+// the phrase as a WHOLE-WORD match: "ast" must not match inside "last". an edge is only guarded where the
+// phrase itself starts or ends with a word character, so "C++" and ".NET" still match as typed.
+function phraseRegex(phrase, flags) {
+  const W = '[\\p{L}\\p{N}_]';
+  const lead = new RegExp('^' + W, 'u').test(phrase) ? `(?<!${W})` : '';
+  const tail = new RegExp(W + '$', 'u').test(phrase) ? `(?!${W})` : '';
+  return new RegExp(lead + escapeRegex(phrase) + tail, 'u' + (flags || ''));
+}
+
 async function cmdInsert(args) {
   const f = args[0], phrase = args[1], url = args[2];
   if (!f || !phrase || !url) die('insert: usage , trustmebro insert <file> <phrase> <url>');
   if (!isFile(f)) die(`insert: no file '${f}'`);
   const src = fs.readFileSync(f, 'utf8');
-  const q = new RegExp(escapeRegex(phrase), 'g');
+  const q = phraseRegex(phrase, 'g');
   const parts = protSplit(src);
   let n = 0;
   for (let i = 0; i < parts.length; i++) { if (i % 2) continue; const mm = parts[i].match(q); if (mm) n += mm.length; }
-  if (n < 1) die(`insert: '${phrase}' not found in citable prose in ${f} (it may appear only inside code or an existing link, which trustmebro won't touch)`);
+  if (n < 1) die(`insert: '${phrase}' not found in citable prose in ${f} (it may appear only inside code, an existing link, or a longer word, none of which trustmebro will touch)`);
   const { code } = await probe(url);
   if (code !== '200') die(`insert: ${url} -> HTTP ${code} (${codehint(code)}) , not inserting an unverified link`);
   const html = /\.html?$/.test(f);
@@ -373,7 +382,7 @@ async function cmdInsert(args) {
   let done = false;
   for (let i = 0; i < parts.length && !done; i++) {
     if (i % 2) continue;
-    const q1 = new RegExp(escapeRegex(phrase));
+    const q1 = phraseRegex(phrase);
     if (q1.test(parts[i])) { parts[i] = parts[i].replace(q1, () => repl); done = true; }
   }
   fs.writeFileSync(f, parts.join(''));
