@@ -589,5 +589,22 @@ tmbs insert "$bu" 日本 https://ok.test/j >/dev/null 2>&1
 same "$bu" 'see https://en.example/wiki/Raft_(algorithm),v2 and https://ja.example/wiki/日本 then [algorithm](https://ok.test/a) [v2](https://ok.test/v) [日本](https://ok.test/j).' && ok "insert skips brackets, commas and non-ascii letters in a bare url" || bad "insert cut a bare url (got: $(cat "$bu"))"
 rm -f "$bu"
 
+# lint --fix only rewrites a label that is plain text. a label that holds markup is left alone, and it says so
+lm="$fix/lm.html"
+printf '<a href="https://ok.test"><img src="logo.png">https://old.test</a>\n' > "$lm"
+out="$("$TMB" lint "$lm" --fix 2>&1)"; rc=$?
+same "$lm" '<a href="https://ok.test"><img src="logo.png">https://old.test</a>' && ok "lint --fix keeps an image inside a link label" || bad "lint --fix deleted markup from a label (got: $(cat "$lm"))"
+{ [ "$rc" -ne 0 ] && printf '%s' "$out" | grep -q 'holds markup'; } && ok "lint --fix says it left a label with markup alone" || bad "lint --fix was silent about a skipped label (rc=$rc out: $out)"
+printf '<a href="https://ok.test"><b>https://old.test</b></a>\n' > "$lm"
+"$TMB" lint "$lm" --fix >/dev/null 2>&1
+same "$lm" '<a href="https://ok.test"><b>https://old.test</b></a>' && ok "lint --fix keeps a tag wrapped around the shown url" || bad "lint --fix dropped a tag from a label (got: $(cat "$lm"))"
+jout="$("$TMB" lint "$lm" --fix --json 2>/dev/null)"
+printf '%s' "$jout" | grep -q '"skipped":1' && ok "lint --fix --json counts the skipped label" || bad "lint --fix --json skipped count (got: $jout)"
+# a plain-text html label is still repaired
+printf '<a href="https://new.example/y">https://old.example/x</a>\n' > "$lm"
+"$TMB" lint "$lm" --fix >/dev/null 2>&1
+same "$lm" '<a href="https://new.example/y">https://new.example/y</a>' && ok "lint --fix repairs a plain-text html label" || bad "lint --fix left a plain html half-fix (got: $(cat "$lm"))"
+rm -f "$lm"
+
 echo "# done. failures: $fails"
 [ "$fails" -eq 0 ]

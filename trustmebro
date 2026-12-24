@@ -303,7 +303,7 @@ function cmdLint(args) {
   const f = args[0];
   if (!f) usage();
   if (!isFile(f)) die(`lint: no file '${f}'`);
-  let fixed = 0;
+  let fixed = 0, skipped = 0;
   if (FIX) {
     const before = lintScan(f).length;
     let s = fs.readFileSync(f, 'utf8');
@@ -313,17 +313,23 @@ function cmdLint(args) {
     s = s.replace(ch, (m, c, p, h, mid, t, q) => {
       if (c !== undefined) return c;
       const tt = t.replace(/<[^>]*>/gs, '');
-      return halfFix(tt, h) ? `${p}${h}${mid}${h}${q}` : `${p}${h}${mid}${t}${q}`;
+      if (!halfFix(tt, h)) return m;
+      // only a plain-text label is rewritten. one that holds markup (an image, a <b>) is left as written:
+      // replacing the label would delete that markup. it stays a reported half-fix, to be fixed by hand.
+      if (tt !== t) { skipped++; return m; }
+      return `${p}${h}${mid}${h}${q}`;
     });
     fs.writeFileSync(f, s);
     fixed = before - lintScan(f).length;
   }
   const out = lintScan(f);
   if (JSON_OUT) {
-    if (out.length === 0) { process.stdout.write(JSON.stringify({ clean: true, fixed, offenders: [] }) + '\n'); return 0; }
-    process.stdout.write(JSON.stringify({ clean: false, fixed, offenders: out }) + '\n'); return 1;
+    const extra = FIX ? { skipped } : {};
+    if (out.length === 0) { process.stdout.write(JSON.stringify(Object.assign({ clean: true, fixed }, extra, { offenders: [] })) + '\n'); return 0; }
+    process.stdout.write(JSON.stringify(Object.assign({ clean: false, fixed }, extra, { offenders: out })) + '\n'); return 1;
   }
   if (FIX) process.stdout.write(`lint --fix: ${f} , synced ${fixed} url-as-text half-fix(es) to their href.\n`);
+  if (skipped) process.stderr.write(`lint --fix: left ${skipped} link(s) as written , the label holds markup (an image or another tag) next to the url, and rewriting it would delete that. fix by hand.\n`);
   if (out.length === 0) { if (!FIX) process.stdout.write(`lint: ${f} , clean (no url-as-visible-text half-fixes).\n`); return 0; }
   process.stderr.write(`lint: ${f} , a link shows a url as its visible text that differs from its href (run --fix, or sync manually):\n`);
   process.stderr.write(out.map(o => `  half-fix: ${o.text}  ->  ${o.href}`).join('\n') + '\n');
