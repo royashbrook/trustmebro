@@ -1,7 +1,7 @@
 name: ci
 
 # runs the offline suite on every push to main (one cheap ubuntu job, for a real badge).
-# the full 3-OS matrix stays manual in test.yml (don't burn runner minutes).
+# the ubuntu + macos matrix stays manual in test.yml (don't burn runner minutes).
 on:
   push:
     branches: [main]

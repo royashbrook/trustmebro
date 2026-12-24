@@ -1,8 +1,12 @@
 #!/usr/bin/env bash
-# trustmebro test harness , offline (a throwaway fixture git repo). the one network test is guarded.
-# exits nonzero on any failure.
+# trustmebro test harness , offline (a throwaway fixture git repo). the tests that use the real network
+# are guarded and skip when it is down; the rest run against a stubbed fetch (test/stub-fetch.js).
+# needs bash, git, node and perl. exits nonzero on any failure.
 set -uo pipefail
 TMB="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")/.." && pwd)/trustmebro"
+STUB="$(dirname "$TMB")/test/stub-fetch.js"
+# tmbs = the tool with fetch stubbed: ok.test is 200, dead.test is 404, moved.test redirects, down.test never answers
+tmbs() { NODE_OPTIONS="--require \"$STUB\"" "$TMB" "$@"; }
 fails=0
 ok()  { printf 'ok   - %s\n' "$1"; }
 bad() { printf 'FAIL - %s\n' "$1"; fails=$((fails+1)); }
@@ -382,8 +386,8 @@ hp="$fix/article.html"; printf '<p>real prose names raft here.</p>\n<pre><code>e
 hl="$("$TMB" links "$hp")"
 { ! printf '%s' "$hl" | grep -q 'in-code'; } && ok "html <pre>/<code> masked from links" || bad "html code-region not masked: $hl"
 "$TMB" insert "$hp" "example" https://example.org >/dev/null 2>&1 && bad "insert wrapped a phrase only inside html <pre><code>" || ok "insert refuses a phrase only inside html <pre>/<code>"
-"$TMB" insert "$hp" "raft" https://raft.github.io >/dev/null 2>&1
-grep -qF '<a href="https://raft.github.io">raft</a>' "$hp" && ok "insert writes an <a href> anchor in a .html file" || bad "insert did not write html anchor"
+tmbs insert "$hp" "raft" https://ok.test/raft >/dev/null 2>&1
+grep -qF '<a href="https://ok.test/raft">raft</a>' "$hp" && ok "insert writes an <a href> anchor in a .html file" || bad "insert did not write html anchor"
 rm -f "$hp"
 
 # TMB_JOBS is scoped to verify/check/sweep: a stray value must NOT kill non-parallel commands...
@@ -399,6 +403,356 @@ rm -f "$fix/.tmb-flags.md"
 grep -q -- '--json --fix' "$fix/.tmb-flags.md" 2>/dev/null && ok "-- escapes flag tokens (literal reason recorded)" || bad "-- should record '--json --fix' as a literal reason"
 # without --, the greedy scan strips them (documented behavior, the reason this escape exists)
 rm -f "$fix/.tmb-flags.md"
+
+# ---- insert: where a link may and may not go (all against the stubbed fetch) ----
+# same <file> <expected content> check for every case below
+same() { [ "$(cat "$1")" = "$2" ]; }
+iw="$fix/iw.md"
+
+# a term that is a substring of a longer word is not a match: skip "last", wrap the real word
+printf 'The last raft post. an ast is a tree.\n' > "$iw"
+tmbs insert "$iw" ast https://ok.test/ast >/dev/null 2>&1
+same "$iw" 'The last raft post. an [ast](https://ok.test/ast) is a tree.' && ok "insert skips a substring of a longer word" || bad "insert linked inside a word (got: $(cat "$iw"))"
+# only inside longer words -> refuse, file untouched
+printf 'the last broadcast was fastest.\n' > "$iw"
+out="$(tmbs insert "$iw" ast https://ok.test/ast 2>&1)"; rc=$?
+{ [ "$rc" -ne 0 ] && printf '%s' "$out" | grep -q 'longer word' && same "$iw" 'the last broadcast was fastest.'; } && ok "insert refuses a term found only inside longer words" || bad "insert should refuse a substring-only term (rc=$rc got: $(cat "$iw"))"
+# letters with accents and digits count as word characters too
+printf 'a café1 and a naïve cafés, then café.\n' > "$iw"
+tmbs insert "$iw" café https://ok.test/c >/dev/null 2>&1
+same "$iw" 'a café1 and a naïve cafés, then [café](https://ok.test/c).' && ok "insert word edges cover accents and digits" || bad "insert word edge (got: $(cat "$iw"))"
+# a phrase that starts or ends with punctuation still matches
+printf 'we write C++ and .NET daily.\n' > "$iw"
+tmbs insert "$iw" 'C++' https://ok.test/cpp >/dev/null 2>&1
+tmbs insert "$iw" '.NET' https://ok.test/net >/dev/null 2>&1
+same "$iw" 'we write [C++](https://ok.test/cpp) and [.NET](https://ok.test/net) daily.' && ok "insert matches a phrase with punctuation at its edge" || bad "insert punctuation-edge phrase (got: $(cat "$iw"))"
+# a term at the very start and at the very end of the document (no trailing newline)
+printf 'raft keeps the log in order' > "$iw"
+tmbs insert "$iw" raft https://ok.test/raft >/dev/null 2>&1
+same "$iw" '[raft](https://ok.test/raft) keeps the log in order' && ok "insert wraps a term at the start of the document" || bad "insert at start (got: $(cat "$iw"))"
+printf 'the log is kept in order by raft' > "$iw"
+tmbs insert "$iw" raft https://ok.test/raft >/dev/null 2>&1
+same "$iw" 'the log is kept in order by [raft](https://ok.test/raft)' && ok "insert wraps a term at the end of the document" || bad "insert at end (got: $(cat "$iw"))"
+# the same term twice: the first is wrapped, the second is left, and a note says so
+printf 'raft is simple. raft is also strict.\n' > "$iw"
+out="$(tmbs insert "$iw" raft https://ok.test/raft 2>&1)"
+{ same "$iw" '[raft](https://ok.test/raft) is simple. raft is also strict.' && printf '%s' "$out" | grep -q '2 citable occurrences'; } && ok "insert wraps only the first of two and notes the second" || bad "insert twice (got: $(cat "$iw") / $out)"
+# a dead url is refused and the file is left alone
+printf 'raft is simple.\n' > "$iw"
+tmbs insert "$iw" raft https://dead.test/raft >/dev/null 2>&1 && bad "insert accepted a dead url" || ok "insert refuses a dead url"
+same "$iw" 'raft is simple.' && ok "a refused insert leaves the file alone" || bad "refused insert changed the file"
+
+# inline code and a fenced block are skipped; the prose occurrence after them is wrapped
+printf 'run `raft init` first.\n\n```\nraft start\n```\n\nthen raft works.\n' > "$iw"
+tmbs insert "$iw" raft https://ok.test/raft >/dev/null 2>&1
+same "$iw" "$(printf 'run `raft init` first.\n\n```\nraft start\n```\n\nthen [raft](https://ok.test/raft) works.')" && ok "insert skips inline code and a fenced block" || bad "insert touched code (got: $(cat "$iw"))"
+# an existing link: neither its text nor its url is touched
+printf 'read [the raft paper](https://x.example/raft.pdf) on raft.\n' > "$iw"
+tmbs insert "$iw" raft https://ok.test/raft >/dev/null 2>&1
+same "$iw" 'read [the raft paper](https://x.example/raft.pdf) on [raft](https://ok.test/raft).' && ok "insert skips an existing link's text and url" || bad "insert touched an existing link (got: $(cat "$iw"))"
+# the same, for a link that carries a title
+printf 'read [the raft paper](https://x.example/raft.pdf "the raft paper") on raft.\n' > "$iw"
+tmbs insert "$iw" raft https://ok.test/raft >/dev/null 2>&1
+same "$iw" 'read [the raft paper](https://x.example/raft.pdf "the raft paper") on [raft](https://ok.test/raft).' && ok "insert skips a link that has a title" || bad "insert broke a titled link (got: $(cat "$iw"))"
+# the same, for a reference-style link and its definition line
+printf 'read [the raft paper][raft] on raft.\n\n[raft]: https://x.example/raft.pdf\n' > "$iw"
+tmbs insert "$iw" raft https://ok.test/raft >/dev/null 2>&1
+same "$iw" "$(printf 'read [the raft paper][raft] on [raft](https://ok.test/raft).\n\n[raft]: https://x.example/raft.pdf')" && ok "insert skips a reference-style link and its definition" || bad "insert broke a reference-style link (got: $(cat "$iw"))"
+# a bare url is left whole
+printf 'see https://en.example/wiki/Paxos for Paxos.\n' > "$iw"
+tmbs insert "$iw" Paxos https://ok.test/p >/dev/null 2>&1
+same "$iw" 'see https://en.example/wiki/Paxos for [Paxos](https://ok.test/p).' && ok "insert skips a bare url" || bad "insert linked inside a bare url (got: $(cat "$iw"))"
+printf 'see https://en.example/wiki/Paxos for more.\n' > "$iw"
+tmbs insert "$iw" Paxos https://ok.test/p >/dev/null 2>&1 && bad "insert wrapped a term found only in a bare url" || ok "insert refuses a term found only in a bare url"
+same "$iw" 'see https://en.example/wiki/Paxos for more.' && ok "bare url left intact" || bad "insert corrupted a bare url (got: $(cat "$iw"))"
+# toml frontmatter (+++) is skipped like yaml frontmatter
+printf -- '+++\ntitle = "raft post"\n+++\n\nraft is nice.\n' > "$iw"
+tmbs insert "$iw" raft https://ok.test/raft >/dev/null 2>&1
+same "$iw" "$(printf -- '+++\ntitle = "raft post"\n+++\n\n[raft](https://ok.test/raft) is nice.')" && ok "insert skips toml frontmatter" || bad "insert linked inside toml frontmatter (got: $(cat "$iw"))"
+rm -f "$iw"
+
+# html: a tag's name and its attributes are never touched
+ih="$fix/ih.html"
+printf '<section class="section">a section here</section>\n' > "$ih"
+tmbs insert "$ih" section https://ok.test/s >/dev/null 2>&1
+same "$ih" '<section class="section">a <a href="https://ok.test/s">section</a> here</section>' && ok "insert skips an html tag name and attribute" || bad "insert touched an html tag (got: $(cat "$ih"))"
+# html: an existing anchor's text and href are never touched
+printf '<p><a href="https://x.example/raft">the raft paper</a> on raft.</p>\n' > "$ih"
+tmbs insert "$ih" raft https://ok.test/raft >/dev/null 2>&1
+same "$ih" '<p><a href="https://x.example/raft">the raft paper</a> on <a href="https://ok.test/raft">raft</a>.</p>' && ok "insert skips an existing html anchor" || bad "insert touched an html anchor (got: $(cat "$ih"))"
+# html: text inside <title>, <style> and <script> is not prose
+printf '<html><head><title>raft explained</title></head>\n<body><style>.raft{color:red}</style><script>var raft = 1;</script>\n<p>raft is nice.</p></body></html>\n' > "$ih"
+tmbs insert "$ih" raft https://ok.test/raft >/dev/null 2>&1
+same "$ih" "$(printf '<html><head><title>raft explained</title></head>\n<body><style>.raft{color:red}</style><script>var raft = 1;</script>\n<p><a href="https://ok.test/raft">raft</a> is nice.</p></body></html>')" && ok "insert skips <title>, <style> and <script>" || bad "insert linked inside title/style/script (got: $(cat "$ih"))"
+rm -f "$ih"
+
+# insert says so when the url it verified landed somewhere else (verify already did)
+rd="$fix/rd.md"; printf 'the widget works.\n' > "$rd"
+out="$(tmbs insert "$rd" widget https://moved.test/old 2>&1)"
+printf '%s' "$out" | grep -q 'redirected to https://landing.test/home' && ok "insert notes a redirected url" || bad "insert hid a redirect (got: $out)"
+printf 'the widget works.\n' > "$rd"
+out="$(tmbs insert "$rd" widget https://ok.test/w 2>&1)"
+printf '%s' "$out" | grep -q 'redirected' && bad "insert reported a redirect that did not happen" || ok "insert is quiet when the url did not redirect"
+rm -f "$rd"
+
+# prove: an image is content, not link markup. dropping one, adding one or swapping its file must FAIL
+pi="$fix/pimg.md"
+printf 'a ![cat](x.png) here and a dog.\n' > "$pi"; git -C "$fix" add pimg.md; git -C "$fix" commit -qm pimg
+printf 'a cat here and a dog.\n' > "$pi"
+"$TMB" prove "$pi" >/dev/null 2>&1 && bad "prove passed an image turned into plain text" || ok "prove fails when an image becomes plain text"
+printf 'a ![cat](x.png) here and a ![dog](y.png).\n' > "$pi"
+"$TMB" prove "$pi" >/dev/null 2>&1 && bad "prove passed a word turned into an image" || ok "prove fails when a word becomes an image"
+printf 'a ![cat](other.png) here and a dog.\n' > "$pi"
+"$TMB" prove "$pi" >/dev/null 2>&1 && bad "prove passed a swapped image file" || ok "prove fails when an image's file changes"
+# ...but putting a link around an image, or around a word next to it, is still only link markup
+printf 'a [![cat](x.png)](https://example.com/cat) here and a [dog](https://example.com/dog).\n' > "$pi"
+"$TMB" prove "$pi" >/dev/null 2>&1 && ok "prove passes when a link is put around an image" || bad "prove should pass a link added around an image"
+# the failure shows the changed line without needing a `diff` command on the PATH
+printf 'a ![cat](x.png) here and a bird.\n' > "$pi"
+nb="$(mktemp -d)"; ln -s "$(command -v node)" "$nb/node"; ln -s "$(command -v git)" "$nb/git"
+if PATH="$nb" git --version >/dev/null 2>&1; then
+  out="$(PATH="$nb" "$TMB" prove "$pi" 2>&1)"
+  { printf '%s' "$out" | grep -qF '< a ![cat](x.png) here and a dog.' && printf '%s' "$out" | grep -qF '> a ![cat](x.png) here and a bird.'; } && ok "prove shows the changed line with no diff command" || bad "prove showed no diff without a diff command (got: $out)"
+else ok "prove diff without a diff command (skipped, git does not run from a bare PATH here)"; fi
+rm -rf "$nb"
+git -C "$fix" checkout -q pimg.md
+
+# lint: a label that only STARTS with a url has real words in it. not a half-fix, and --fix must not eat it
+lb="$fix/label.md"
+printf '[https://x.example (the spec, section 4)](https://y.example/abc)\n' > "$lb"
+"$TMB" lint "$lb" >/dev/null 2>&1 && ok "lint: a label that starts with a url is not a half-fix" || bad "lint flagged a label with words in it"
+"$TMB" lint "$lb" --fix >/dev/null 2>&1
+same "$lb" '[https://x.example (the spec, section 4)](https://y.example/abc)' && ok "lint --fix keeps the words of a label that starts with a url" || bad "lint --fix deleted words (got: $(cat "$lb"))"
+printf '<a href="https://y.example/abc">https://x.example (the spec)</a>\n' > "$lb"
+"$TMB" lint "$lb" --fix >/dev/null 2>&1
+same "$lb" '<a href="https://y.example/abc">https://x.example (the spec)</a>' && ok "lint --fix keeps the words of an html label too" || bad "lint --fix deleted html words (got: $(cat "$lb"))"
+# a lone trailing slash is not a mismatch
+printf '[https://x.example](https://x.example/) and <a href="https://z.example">https://z.example/</a>\n' > "$lb"
+"$TMB" lint "$lb" >/dev/null 2>&1 && ok "lint: a trailing-slash-only difference is not a half-fix" || bad "lint flagged a trailing-slash-only difference"
+# --fix repairs the leading-whitespace half-fix that lint reports
+printf 'see [ https://shown.example](https://real.example) ok.\n' > "$lb"
+"$TMB" lint "$lb" --fix >/dev/null 2>&1
+same "$lb" 'see [ https://real.example](https://real.example) ok.' && ok "lint --fix repairs a leading-whitespace half-fix" || bad "lint --fix left a half-fix it reports (got: $(cat "$lb"))"
+rm -f "$lb"
+
+# permalink: a file name with a space is url-encoded, and --ref on an unpushed commit warns
+printf 'a\nb\n' > "$fix/my file.txt"; git -C "$fix" add "my file.txt"; git -C "$fix" commit -qm spacefile
+psha="$(git -C "$fix" rev-parse HEAD)"
+got="$("$TMB" permalink "$fix" "my file.txt" 1 --ref HEAD 2>"$fix/perr")"
+[ "$got" = "https://github.com/acme/widget/blob/$psha/my%20file.txt#L1" ] && ok "permalink url-encodes a space in the path" || bad "permalink path encoding got: $got"
+grep -q 'not on any remote branch' "$fix/perr" && ok "permalink --ref warns on an unpushed commit" || bad "permalink --ref was silent on an unpushed commit"
+git -C "$fix" update-ref refs/remotes/origin/main HEAD
+"$TMB" permalink "$fix" "my file.txt" 1 --ref origin/main >/dev/null 2>"$fix/perr"
+grep -q 'not on any remote branch' "$fix/perr" && bad "permalink --ref warned on a pushed commit" || ok "permalink --ref is quiet on a pushed commit"
+rm -f "$fix/perr"
+
+# sweep covers changed .html files too, not only .md
+printf '<p>the cat sat on the mat.</p>\n' > "$fix/swh.html"
+git -C "$fix" add swh.html; git -C "$fix" commit -qm sweephtml
+shbase="$(git -C "$fix" rev-parse HEAD)"
+printf '<p>the dog sat on the mat.</p>\n' > "$fix/swh.html"
+shout="$("$TMB" sweep "$fix" "$shbase" 2>/dev/null)"; rc=$?
+{ [ "$rc" -ne 0 ] && printf '%s' "$shout" | grep -q 'PROSE-CHANGED.*swh.html'; } && ok "sweep catches a prose change in a .html file" || bad "sweep ignored a changed .html file (got: $shout)"
+git -C "$fix" checkout -q swh.html
+
+# html: a ">" inside a quoted attribute value does not end the tag, so the attribute is never a match
+qa="$fix/qa.html"
+printf '<p data-note="a > raft">raft</p>\n' > "$qa"
+tmbs insert "$qa" raft https://ok.test/raft >/dev/null 2>&1
+same "$qa" '<p data-note="a > raft"><a href="https://ok.test/raft">raft</a></p>' && ok "insert skips a double-quoted attribute that holds a >" || bad "insert wrote into a quoted attribute (got: $(cat "$qa"))"
+printf "<p data-note='a > raft' class=\"x\">only words here</p>\n" > "$qa"
+tmbs insert "$qa" raft https://ok.test/raft >/dev/null 2>&1 && bad "insert wrapped a term found only in a single-quoted attribute" || ok "insert refuses a term found only in a single-quoted attribute that holds a >"
+same "$qa" "<p data-note='a > raft' class=\"x\">only words here</p>" && ok "quoted attribute left intact" || bad "insert corrupted a quoted attribute (got: $(cat "$qa"))"
+# an apostrophe in an unquoted attribute value does not swallow the text after the tag
+printf "<p title=it's>raft isn't hard</p>\n" > "$qa"
+tmbs insert "$qa" raft https://ok.test/raft >/dev/null 2>&1
+same "$qa" "<p title=it's><a href=\"https://ok.test/raft\">raft</a> isn't hard</p>" && ok "insert still finds prose after a tag with a stray apostrophe" || bad "insert lost the prose after a stray apostrophe (got: $(cat "$qa"))"
+# a doctype is a tag too
+printf '<!DOCTYPE html>\n<p>html is a format.</p>\n' > "$qa"
+tmbs insert "$qa" html https://ok.test/html >/dev/null 2>&1
+same "$qa" "$(printf '<!DOCTYPE html>\n<p><a href="https://ok.test/html">html</a> is a format.</p>')" && ok "insert skips the doctype" || bad "insert wrote into the doctype (got: $(cat "$qa"))"
+rm -f "$qa"
+
+# a bare url runs to the end of what a url can hold: an apostrophe does not cut it short
+bu="$fix/bu.md"
+printf "see https://example.org/O'Reilly then Reilly.\n" > "$bu"
+tmbs insert "$bu" Reilly https://ok.test/r >/dev/null 2>&1
+same "$bu" "see https://example.org/O'Reilly then [Reilly](https://ok.test/r)." && ok "insert skips a bare url that holds an apostrophe" || bad "insert cut a bare url at an apostrophe (got: $(cat "$bu"))"
+printf "see https://example.org/O'Reilly now.\n" > "$bu"
+tmbs insert "$bu" Reilly https://ok.test/r >/dev/null 2>&1 && bad "insert wrapped a term found only after an apostrophe in a bare url" || ok "insert refuses a term found only after an apostrophe in a bare url"
+same "$bu" "see https://example.org/O'Reilly now." && ok "bare url with an apostrophe left intact" || bad "insert corrupted a bare url with an apostrophe (got: $(cat "$bu"))"
+# brackets, commas and letters outside ascii are part of a bare url as well
+printf 'see https://en.example/wiki/Raft_(algorithm),v2 and https://ja.example/wiki/日本 then algorithm v2 日本.\n' > "$bu"
+tmbs insert "$bu" algorithm https://ok.test/a >/dev/null 2>&1
+tmbs insert "$bu" v2 https://ok.test/v >/dev/null 2>&1
+tmbs insert "$bu" 日本 https://ok.test/j >/dev/null 2>&1
+same "$bu" 'see https://en.example/wiki/Raft_(algorithm),v2 and https://ja.example/wiki/日本 then [algorithm](https://ok.test/a) [v2](https://ok.test/v) [日本](https://ok.test/j).' && ok "insert skips brackets, commas and non-ascii letters in a bare url" || bad "insert cut a bare url (got: $(cat "$bu"))"
+rm -f "$bu"
+
+# lint --fix only rewrites a label that is plain text. a label that holds markup is left alone, and it says so
+lm="$fix/lm.html"
+printf '<a href="https://ok.test"><img src="logo.png">https://old.test</a>\n' > "$lm"
+out="$("$TMB" lint "$lm" --fix 2>&1)"; rc=$?
+same "$lm" '<a href="https://ok.test"><img src="logo.png">https://old.test</a>' && ok "lint --fix keeps an image inside a link label" || bad "lint --fix deleted markup from a label (got: $(cat "$lm"))"
+{ [ "$rc" -ne 0 ] && printf '%s' "$out" | grep -q 'holds markup'; } && ok "lint --fix says it left a label with markup alone" || bad "lint --fix was silent about a skipped label (rc=$rc out: $out)"
+printf '<a href="https://ok.test"><b>https://old.test</b></a>\n' > "$lm"
+"$TMB" lint "$lm" --fix >/dev/null 2>&1
+same "$lm" '<a href="https://ok.test"><b>https://old.test</b></a>' && ok "lint --fix keeps a tag wrapped around the shown url" || bad "lint --fix dropped a tag from a label (got: $(cat "$lm"))"
+jout="$("$TMB" lint "$lm" --fix --json 2>/dev/null)"
+printf '%s' "$jout" | grep -q '"skipped":1' && ok "lint --fix --json counts the skipped label" || bad "lint --fix --json skipped count (got: $jout)"
+# a plain-text html label is still repaired
+printf '<a href="https://new.example/y">https://old.example/x</a>\n' > "$lm"
+"$TMB" lint "$lm" --fix >/dev/null 2>&1
+same "$lm" '<a href="https://new.example/y">https://new.example/y</a>' && ok "lint --fix repairs a plain-text html label" || bad "lint --fix left a plain html half-fix (got: $(cat "$lm"))"
+rm -f "$lm"
+
+# prove + sweep: an image's target is content wherever the image sits
+printf '<a href="https://ok.test/page"><img src="https://img.test/old.png"></a>\n' > "$fix/pa.html"
+printf '![cat][catpic] and ![dog][] and ![bird] and [docs][d]\n\n[catpic]: https://img.test/old-cat.png\n[dog]: https://img.test/old-dog.png\n[bird]: https://img.test/old-bird.png\n[d]: https://docs.test/old\n' > "$fix/pr.md"
+printf 'see [<img src="https://img.test/old.png">](https://ok.test/page) here.\n' > "$fix/pm.md"
+git -C "$fix" add pa.html pr.md pm.md; git -C "$fix" commit -qm imgtargets
+pabase="$(git -C "$fix" rev-parse HEAD)"
+# controls: repointing the links themselves is still only link markup
+perl -i -pe 's#ok.test/page#ok.test/other#' "$fix/pa.html" "$fix/pm.md"
+perl -i -pe 's#docs.test/old#docs.test/new#' "$fix/pr.md"
+{ "$TMB" prove "$fix/pa.html" >/dev/null 2>&1 && "$TMB" prove "$fix/pr.md" >/dev/null 2>&1 && "$TMB" prove "$fix/pm.md" >/dev/null 2>&1; } && ok "prove passes when only the link around an image is repointed" || bad "prove should pass a repointed link around an image"
+git -C "$fix" checkout -q pa.html pr.md pm.md
+perl -i -pe 's#old.png#new.png#' "$fix/pa.html"
+"$TMB" prove "$fix/pa.html" >/dev/null 2>&1 && bad "prove passed a swapped image src inside an html anchor" || ok "prove fails when an image src inside an html anchor changes"
+perl -i -pe 's#old.png#new.png#' "$fix/pm.md"
+"$TMB" prove "$fix/pm.md" >/dev/null 2>&1 && bad "prove passed a swapped html image inside a markdown link" || ok "prove fails when an html image inside a markdown link changes"
+for kind in cat dog bird; do
+  git -C "$fix" checkout -q pr.md
+  perl -i -pe "s#old-$kind#new-$kind#" "$fix/pr.md"
+  "$TMB" prove "$fix/pr.md" >/dev/null 2>&1 && bad "prove passed a swapped reference definition behind an image ($kind)" || ok "prove fails when the reference definition behind an image changes ($kind)"
+done
+swout="$("$TMB" sweep "$fix" "$pabase" 2>/dev/null)"; rc=$?
+{ [ "$rc" -ne 0 ] && printf '%s' "$swout" | grep -q 'PROSE-CHANGED  pa.html' && printf '%s' "$swout" | grep -q 'PROSE-CHANGED  pr.md' && printf '%s' "$swout" | grep -q 'PROSE-CHANGED  pm.md'; } && ok "sweep catches the swapped image targets" || bad "sweep passed swapped image targets (got: $swout)"
+git -C "$fix" checkout -q pa.html pr.md pm.md
+
+# sweep reads changed paths exactly as git stores them: a non-ascii name and a name with a space
+printf '<p>old text</p>\n' > "$fix/café.html"
+printf 'old text here.\n' > "$fix/my post.md"
+git -C "$fix" add 'café.html' 'my post.md'; git -C "$fix" commit -qm oddnames
+onbase="$(git -C "$fix" rev-parse HEAD)"
+printf '<p>new text</p>\n' > "$fix/café.html"
+printf 'new text here.\n' > "$fix/my post.md"
+swout="$("$TMB" sweep "$fix" "$onbase" 2>/dev/null)"; rc=$?
+{ [ "$rc" -ne 0 ] && printf '%s' "$swout" | grep -q 'PROSE-CHANGED  café.html'; } && ok "sweep checks a file with a non-ascii name" || bad "sweep mishandled a non-ascii file name (got: $swout)"
+printf '%s' "$swout" | grep -q 'DELETED.*caf' && bad "sweep called an edited non-ascii file deleted" || ok "sweep does not call an edited non-ascii file deleted"
+printf '%s' "$swout" | grep -q 'PROSE-CHANGED  my post.md' && ok "sweep checks a file with a space in its name" || bad "sweep mishandled a file name with a space (got: $swout)"
+git -C "$fix" checkout -q 'café.html' 'my post.md'
+
+# ---- html links: the opening tag is read with the one tag rule, and only an attribute named href counts ----
+la="$fix/la.html"
+# <file> <opening tag>: the output is as well-formed as the input: quotes still pair up, the opening tag is
+# there byte for byte, and the anchor is still closed
+anchor_ok() {
+  local dq sq
+  dq="$(tr -cd '"' < "$1" | wc -c)"; sq="$(tr -cd "'" < "$1" | wc -c)"
+  [ $((dq % 2)) -eq 0 ] && [ $((sq % 2)) -eq 0 ] && grep -qF -- "$2" "$1" && grep -q '</a>$' "$1"
+}
+n=0
+for open in \
+  '<a href="https://ok.test">' \
+  '<a href="https://ok.test" title="a > b">' \
+  '<a href="https://ok.test" title="a >https://hint.test">' \
+  '<a data-href="https://hint.test" href="https://ok.test">' \
+  '<a data-href="https://hint.test" href="https://ok.test" title="a > b">' \
+  '<a data-href="https://hint.test" href="https://ok.test" title="a >https://hint.test">' \
+  "<a title='a > b' HREF='https://ok.test'>" \
+  '<a xlink:href="https://hint.test" title="href=https://hint.test" href=https://ok.test>'
+do
+  n=$((n+1))
+  printf '%s\n' "${open}https://old.test</a>" > "$la"
+  "$TMB" lint "$la" >/dev/null 2>&1 && bad "lint missed html half-fix shape $n: $open" || ok "lint flags html half-fix shape $n"
+  "$TMB" lint "$la" --fix >/dev/null 2>&1
+  same "$la" "${open}https://ok.test</a>" && ok "lint --fix syncs shape $n to its real href" || bad "lint --fix shape $n (got: $(cat "$la"))"
+  anchor_ok "$la" "$open" && ok "lint --fix output for shape $n is still well-formed" || bad "lint --fix wrote broken html for shape $n (got: $(cat "$la"))"
+done
+# an attribute that only looks like href is not one: no href, so not a link to check or rewrite
+for open in '<a data-href="https://hint.test">' '<a name="x" title="href=https://hint.test">'; do
+  n=$((n+1))
+  printf '%s\n' "${open}https://old.test</a>" > "$la"
+  "$TMB" lint "$la" >/dev/null 2>&1 && ok "lint ignores an anchor with no real href ($n)" || bad "lint read a look-alike as href ($n): $open"
+  "$TMB" lint "$la" --fix >/dev/null 2>&1
+  same "$la" "${open}https://old.test</a>" && ok "lint --fix leaves an anchor with no real href alone ($n)" || bad "lint --fix rewrote from a look-alike href ($n) (got: $(cat "$la"))"
+done
+# an opening tag that cannot be read (a quote that never closes) is left byte for byte and reported
+printf '%s\n' '<p><a href="https://ok.test title=x>https://old.test</a> and <a href="https://ok.test">https://old.test</a></p>' > "$la"
+out="$("$TMB" lint "$la" --fix 2>&1)"
+same "$la" '<p><a href="https://ok.test title=x>https://old.test</a> and <a href="https://ok.test">https://ok.test</a></p>' && ok "lint --fix leaves an unreadable tag untouched and fixes the one after it" || bad "lint --fix guessed at an unreadable tag (got: $(cat "$la"))"
+printf '%s' "$out" | grep -q 'could not be read' && ok "lint reports a tag it could not read" || bad "lint was silent about an unreadable tag (out: $out)"
+jout="$("$TMB" lint "$la" --json 2>/dev/null)"
+printf '%s' "$jout" | grep -q '"unreadable":1' && ok "lint --json counts the unreadable tag" || bad "lint --json unreadable count (got: $jout)"
+rm -f "$la"
+
+# prove reads an html link's opening tag with the same rule: every attribute is markup, the label is text
+pt="$fix/pt.html"
+printf '%s\n' '<p>see <a data-href="https://hint.test/old" href="https://ok.test/old" title="a > old tip">https://ok.test/old</a> now.</p>' > "$pt"
+git -C "$fix" add pt.html; git -C "$fix" commit -qm ptags
+printf '%s\n' '<p>see <a data-href="https://hint.test/new" href="https://ok.test/new" title="a > new tip">https://ok.test/new</a> now.</p>' > "$pt"
+"$TMB" prove "$pt" >/dev/null 2>&1 && ok "prove passes when only attributes and the shown url of a link change" || bad "prove read an attribute after a > as visible text"
+printf '%s\n' '<p>see <a data-href="https://hint.test/old" href="https://ok.test/old" title="a > old tip">the docs</a> now.</p>' > "$pt"
+"$TMB" prove "$pt" >/dev/null 2>&1 && bad "prove passed a changed label behind a > in an attribute" || ok "prove fails when the label of such a link changes"
+# a link whose opening tag cannot be read is compared as written: nothing in it may change
+printf '%s\n' '<p>see <a href="https://ok.test/old title=x>the docs</a> now.</p>' > "$pt"
+git -C "$fix" add pt.html; git -C "$fix" commit -qm ptags2
+"$TMB" prove "$pt" HEAD >/dev/null 2>&1 && ok "prove passes an unreadable tag that did not change" || bad "prove failed an unchanged file"
+printf '%s\n' '<p>see <a href="https://ok.test/new title=x>the docs</a> now.</p>' > "$pt"
+"$TMB" prove "$pt" >/dev/null 2>&1 && bad "prove passed a change inside a tag it cannot read" || ok "prove fails on a change inside a tag it cannot read"
+git -C "$fix" checkout -q pt.html
+# insert still treats the label of such links as taken
+printf '%s\n' '<p><a href="https://ok.test" title="a > raft">raft notes</a> and <a href="https://ok.test title=x>raft paper</a> on raft.</p>' > "$pt"
+tmbs insert "$pt" raft https://ok.test/raft >/dev/null 2>&1
+same "$pt" '<p><a href="https://ok.test" title="a > raft">raft notes</a> and <a href="https://ok.test title=x>raft paper</a> on <a href="https://ok.test/raft">raft</a>.</p>' && ok "insert skips links whose opening tag holds a > or an unclosed quote" || bad "insert wrote inside an existing link (got: $(cat "$pt"))"
+git -C "$fix" checkout -q pt.html
+
+# ---- text inside an html tag is never markdown: an attribute value that looks like a link is not one ----
+ma="$fix/ma.html"
+mas='<a href="https://real.test" title="[https://old.test](https://hint.test)">the docs</a>'
+printf '%s\n' "$mas" > "$ma"
+"$TMB" lint "$ma" >/dev/null 2>&1 && ok "lint does not read a markdown link inside an attribute" || bad "lint read an attribute value as a markdown link"
+jout="$("$TMB" lint "$ma" --fix --json 2>/dev/null)"
+same "$ma" "$mas" && ok "lint --fix leaves an attribute value that looks like a markdown link alone" || bad "lint --fix rewrote an attribute value (got: $(cat "$ma"))"
+printf '%s' "$jout" | grep -q '"fixed":0' && ok "lint --fix reports nothing fixed inside an attribute" || bad "lint --fix counted a fix inside an attribute (got: $jout)"
+# the same in a markdown file, next to a real half-fix that still gets repaired
+printf '%s\n' 'see <img src="x.png" alt="[https://old.test](https://hint.test)"> and [https://old.test](https://real.test).' > "$fix/mb.md"
+"$TMB" lint "$fix/mb.md" --fix >/dev/null 2>&1
+same "$fix/mb.md" 'see <img src="x.png" alt="[https://old.test](https://hint.test)"> and [https://real.test](https://real.test).' && ok "lint --fix repairs the real link and skips the one inside a tag" || bad "lint --fix tag skip in markdown (got: $(cat "$fix/mb.md"))"
+rm -f "$fix/mb.md"
+# prove: a tag is compared as written, so link-shaped text inside an attribute is not reduced away
+printf '%s\n' '<p data-x="[t](https://old.test)">words</p>' > "$ma"
+git -C "$fix" add ma.html; git -C "$fix" commit -qm ma
+printf '%s\n' '<p data-x="[t](https://new.test)">words</p>' > "$ma"
+"$TMB" prove "$ma" >/dev/null 2>&1 && bad "prove read link-shaped text inside an attribute as a markdown link" || ok "prove fails when link-shaped text inside an attribute changes"
+git -C "$fix" checkout -q ma.html
+
+# prove and lint agree on what a readable link is: when lint counts a link as unreadable, prove compares it
+# as written, so a changed href inside it fails
+pu="$fix/pu.html"; n=0
+for open in '<a href="https://old.test" title=>' '<a href="https://old.test" =broken>' '<a href="https://old.test" data-note=bad<foo>'; do
+  n=$((n+1))
+  printf '%s\n' "${open}docs</a>" > "$pu"
+  git -C "$fix" add pu.html; git -C "$fix" commit -qm "pu$n"
+  "$TMB" lint "$pu" --json 2>/dev/null | grep -q '"unreadable":1' && ok "lint counts unreadable link $n" || bad "lint should count link $n as unreadable: $open"
+  "$TMB" prove "$pu" HEAD >/dev/null 2>&1 && ok "prove passes unreadable link $n when nothing changed" || bad "prove failed unchanged unreadable link $n"
+  perl -i -pe 's#old.test#new.test#' "$pu"
+  "$TMB" prove "$pu" >/dev/null 2>&1 && bad "prove passed a changed href in unreadable link $n: $open" || ok "prove fails on a changed href in unreadable link $n"
+  git -C "$fix" checkout -q pu.html
+done
+
+# lint --fix keeps the spaces around a url label: only the url changes, so prove still passes
+pd="$fix/pd.html"
+printf '%s\n' '<a href="https://real.test" title="hello"> https://old.test </a>' > "$pd"
+printf '%s\n' 'see [ https://old.test ](https://real.test) here.' > "$fix/pd.md"
+git -C "$fix" add pd.html pd.md; git -C "$fix" commit -qm padded
+"$TMB" lint "$pd" --fix >/dev/null 2>&1; "$TMB" lint "$fix/pd.md" --fix >/dev/null 2>&1
+same "$pd" '<a href="https://real.test" title="hello"> https://real.test </a>' && ok "lint --fix keeps the padding of an html url label" || bad "lint --fix dropped html label padding (got: $(cat "$pd"))"
+same "$fix/pd.md" 'see [ https://real.test ](https://real.test) here.' && ok "lint --fix keeps the padding of a markdown url label" || bad "lint --fix dropped markdown label padding (got: $(cat "$fix/pd.md"))"
+{ "$TMB" lint "$pd" >/dev/null 2>&1 && "$TMB" lint "$fix/pd.md" >/dev/null 2>&1; } && ok "padded labels are clean after --fix" || bad "padded labels still flagged after --fix"
+{ "$TMB" prove "$pd" >/dev/null 2>&1 && "$TMB" prove "$fix/pd.md" >/dev/null 2>&1; } && ok "prove passes after --fix on padded labels" || bad "prove failed after --fix on a padded label"
+git -C "$fix" checkout -q pd.html pd.md
 
 echo "# done. failures: $fails"
 [ "$fails" -eq 0 ]

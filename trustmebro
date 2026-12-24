@@ -31,21 +31,21 @@ function die(msg) {
 function usage(code) {
   process.stderr.write(`trustmebro , verified citation links for an agent. The agent decides WHAT to cite; this builds + checks. Full doctrine: SKILL.md.
 
-  trustmebro verify <url> | trustmebro verify -   resolves? HTTP code + dead-vs-gated hint + redirect (batch: parallel, JSONL)
+  trustmebro verify <url> | trustmebro verify -   resolves? HTTP code + dead-vs-gated hint + redirect (batch: parallel, one line per url; --json for JSONL)
   trustmebro links <file>                   every link url (md / html href / refs / autolinks / bare), images excluded
-  trustmebro insert <file> <phrase> <url>   verify <url> + wrap the FIRST citable match (skips code + existing links)
-  trustmebro prove <file> [ref]             assert ONLY link markup changed vs ref (default HEAD); fails on any prose edit
+  trustmebro insert <file> <phrase> <url>   verify <url> + wrap the FIRST whole-word match in prose (skips code, existing links, urls)
+  trustmebro prove <file> [ref]             assert ONLY link markup changed vs ref (default HEAD); fails on any prose edit. the file must exist at ref
   trustmebro lint <file>                    catch the url-as-text half-fix (--fix syncs it)
   trustmebro flag <post> <reason...>        record a dead link / dubious claim (with its url) to .tmb-flags.md
   trustmebro check <post> [base]            optional audit: verify all links + prove + lint -> PASS/ISSUES
-  trustmebro sweep <repo-dir> <base>        prove + lint over every changed .md (batch backstop)
+  trustmebro sweep <repo-dir> <base>        prove + lint over every changed .md / .html (batch backstop)
   trustmebro preflight <repo-dir>           (code mode) slug / HEAD / pushed / visibility
   trustmebro permalink <repo-dir> <path> <start> [end] [--ref <ref>]   (code mode) sha-pinned, range-validated
   trustmebro version
 
 Flags: --json (links/verify/lint/check) , --crosscheck (verify) , --relative (links) , --fix (lint).
 Use -- to end flags when a phrase/reason IS a flag token: trustmebro insert post.md -- --fix <url>.
-Note: prove/flag/check/sweep need the file in a git repo; links/verify/lint do not.
+Note: prove/flag/sweep need the file in a git repo (check skips its prove step outside one); links/verify/lint/insert do not.
 `);
   process.exit(code == null ? 2 : code);
 }
@@ -72,6 +72,43 @@ function shaIsPushed(dir, sha) {
 // code-skip as markdown), fenced ```/~~~ blocks, double/single inline code. everything that must skip code
 // consumes this one source so they can never diverge. ----
 const TMB_CR = /<!--.*?-->|<pre\b[^>]*>.*?<\/pre>|<code\b[^>]*>.*?<\/code>|(?:`{3,}|~{3,})[^\n]*\n.*?\n[ \t]*(?:`{3,}|~{3,})[^\n]*|``.*?``|`[^`\n]+`/.source;
+// ---- the ONE html-tag pattern (also <!doctype ..>, <?xml ..?> and autolinks <http..>). a quoted attribute
+// value may hold a ">", so a tag ends at the first ">" that is OUTSIDE quotes; a quote only opens a value
+// right after "=", so a stray apostrophe (title=it's) cannot swallow the text that follows. the second
+// alternative is the plain first-">" rule, for a tag whose quotes never close. the letter after "<" keeps
+// math prose like "0 < n ... 2 > x" from reading as a tag. ----
+const TMB_ATTRS = '(?:=\\s*"[^"]*"|=\\s*\'[^\']*\'|[^>"\'])*';   // the rule itself: what may sit between a tag's name and its closing ">"
+const TMB_TAG = '<[\\/!?]?[a-zA-Z]' + TMB_ATTRS + '>|<[\\/!?]?[a-zA-Z][^>]*>';
+// ---- html links, built on that same rule and shared by lint (scan + fix), prove and insert ----
+const TMB_A_OPEN = '<a(?=[\\s/>])' + TMB_ATTRS + '>';              // an opening <a ..> that reads cleanly
+const TMB_A_ROUGH = '<a(?=[\\s/>])[^>]*>';                         // one that does not (a quote never closes)
+// lint + prove: groups are (open)(label)(close) for a readable link, or (open) alone for an unreadable one.
+// an unreadable link is never rewritten and never guessed at: it is left as written and reported.
+const TMB_ANCHOR = '(' + TMB_A_OPEN + ')(.*?)(<\\/a\\s*>)|(?!' + TMB_A_OPEN + ')(' + TMB_A_ROUGH + ')';
+// insert only needs to know where a link starts and ends, so it takes either kind whole.
+const TMB_A_WHOLE = '<a(?=[\\s/>])(?:' + TMB_ATTRS + '|[^>]*)>.*?<\\/a\\s*>';
+
+// the value of the attribute named exactly href (any case) in an opening <a ..> tag. data-href, xlink:href
+// and the letters "href" inside another attribute's value are not it. returns '' when there is no href, and
+// null when the attributes do not parse (then the caller leaves the link alone).
+function anchorHref(open) {
+  const body = open.slice(2, -1);
+  const attr = /\s*(?:\/\s*$|([^\s"'<>\/=]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'<>`]+)))?)/y;
+  let pos = 0, href;
+  while (pos < body.length) {
+    attr.lastIndex = pos;
+    const m = attr.exec(body);
+    if (!m || attr.lastIndex === pos) { if (/^\s*$/.test(body.slice(pos))) break; return null; }
+    pos = attr.lastIndex;
+    if (m[1] && m[1].toLowerCase() === 'href' && href === undefined) href = m[2] ?? m[3] ?? m[4] ?? '';
+  }
+  return href || '';
+}
+// the ONE decision on whether a matched link can be read, for lint (scan + fix) and prove alike: null when
+// its opening tag has no clean end (open is undefined) or its attributes do not parse, else its href ('' = none).
+function linkHref(open) { return open === undefined ? null : anchorHref(open); }
+// a link label with its tags taken out: what the reader sees
+function labelText(t) { return t.replace(new RegExp(TMB_TAG, 'g'), ''); }
 function maskCode(s) { return s.replace(new RegExp(TMB_CR, 'gs'), ''); }
 function escapeRegex(s) { return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'); }
 
@@ -191,7 +228,7 @@ function extractLinks(masked) {
   // -> a dead .../Paxos_). the structural extractors above already captured those correctly.
   const bareSrc = masked
     .replace(/\[[^\]]*\]\((?:[^()\s]|\([^()\s]*\))*\)/g, ' ')      // inline links/images
-    .replace(/<a\b[^>]*?>.*?<\/a>/gis, ' ')                        // html anchors
+    .replace(new RegExp(TMB_A_WHOLE, 'gis'), ' ')                  // html anchors
     .replace(/href\s*=\s*(["'])[^"']*\1/gi, ' ')                   // stray href attrs
     .replace(/<https?:\/\/[^>\s]+>/g, ' ')                         // autolinks
     .replace(/^[ ]{0,3}\[[^\]]+\]:[ \t]+\S+/gm, ' ');             // ref-def targets
@@ -222,13 +259,23 @@ function cmdLinks(args) {
 // ---- prove: reduce a doc to reader-visible prose, compare to a ref ----
 function strip(text) {
   const parts = text.split(new RegExp('(' + TMB_CR + ')', 's')); // odd indices = code regions, verbatim
-  const tok = t => t.replace(/https?:\/\/[^\s<>"]+/g, '<URL>');
+  // a url shown as a link's text is markup; a url inside a tag in that text (an <img src>) is content, kept as written
+  const tok = t => t.replace(new RegExp('(' + TMB_TAG + ')|https?:\\/\\/[^\\s<>"]+', 'g'), (m, tag) => tag ? tag : '<URL>');
+  // an image's target is content wherever the image sits. a reference definition is link markup unless an
+  // image uses it (![alt][ref], ![ref][] or ![ref]): then its target is the image file, and it stays as written.
+  const label = s => s.trim().replace(/\s+/g, ' ').toLowerCase();
+  const imgRefs = new Set();
+  for (let i = 0; i < parts.length; i += 2) {
+    for (const m of parts[i].matchAll(/!\[([^\]]*)\](?:\[([^\]]*)\])?(?!\()/g)) imgRefs.add(label(m[2] || m[1]));
+  }
   for (let i = 0; i < parts.length; i++) {
     if (i % 2) continue;
     parts[i] = parts[i]
-      .replace(/!?\[([^\]]*)\]\((?:[^()\s]|\([^()\s]*\))*\)/g, (m, t) => tok(t))   // inline link/image -> visible text
-      .replace(/<a\b[^>]*?>(.*?)<\/a>/gis, (m, t) => tok(t))                       // html anchor -> visible text
-      .replace(/^([ ]{0,3}\[[^\]]+\]:[ \t]+)\S+/gm, '$1<URL>');                    // ref-def target: markup
+      // the two markdown passes step over whole html tags (the first group): text inside a tag is never markdown
+      .replace(new RegExp('(' + TMB_TAG + ')|\\[(!\\[[^\\]]*\\]\\([^)]*\\))\\]\\((?:[^()\\s]|\\([^()\\s]*\\))*\\)', 'g'), (m, tag, img) => tag ? m : img)        // linked image -> the image (the link around it is markup)
+      .replace(new RegExp('(' + TMB_TAG + ')|(?<!!)\\[([^\\]]*)\\]\\((?:[^()\\s]|\\([^()\\s]*\\))*\\)', 'g'), (m, tag, t) => tag ? m : tok(t))   // inline link -> visible text. an image is content, not link markup: it stays as written
+      .replace(new RegExp(TMB_ANCHOR, 'gis'), (m, open, t) => linkHref(open) === null ? m : tok(t))   // html anchor -> visible text (every attribute is markup). one that cannot be read (the same call lint makes) stays as written, so any change in it shows
+      .replace(/^([ ]{0,3}\[([^\]]+)\]:[ \t]+)\S+/gm, (m, pre, ref) => imgRefs.has(label(ref)) ? m : pre + '<URL>');   // ref-def target: markup, unless an image uses it
   }
   return parts.join('').replace(/\n+$/, '');   // drop trailing newline(s) so a pure EOF-newline delta (editors add one on save) isn't a false PROSE-CHANGED (perl's $() did this)
 }
@@ -260,25 +307,43 @@ function cmdProve(args) {
     return 0;
   }
   process.stderr.write(`prove: PROSE CHANGED in ${R.rel} , trustmebro must not rewrite prose. visible-text diff (- was, + now):\n`);
-  try {
-    const a = path.join(require('node:os').tmpdir(), 'tmb-o-' + process.pid);
-    const b = path.join(require('node:os').tmpdir(), 'tmb-n-' + process.pid);
-    fs.writeFileSync(a, olds + '\n'); fs.writeFileSync(b, news + '\n');
-    try { execFileSync('diff', [a, b], { stdio: ['ignore', 2, 2] }); } catch {}   // diff body -> stderr (stdout stays clean)
-    fs.rmSync(a, { force: true }); fs.rmSync(b, { force: true });
-  } catch {}
+  // show the changed lines ourselves (no external `diff`, which windows does not have): drop the lines
+  // the two texts share at the top and at the bottom, print what is left. diff body -> stderr.
+  const a = olds.split('\n'), b = news.split('\n');
+  let top = 0;
+  while (top < a.length && top < b.length && a[top] === b[top]) top++;
+  let end = 0;
+  while (end < a.length - top && end < b.length - top && a[a.length - 1 - end] === b[b.length - 1 - end]) end++;
+  const was = a.slice(top, a.length - end), now = b.slice(top, b.length - end);
+  process.stderr.write(`line ${top + 1}:\n` + was.map(l => `< ${l}\n`).join('') + '---\n' + now.map(l => `> ${l}\n`).join(''));
   process.exit(1);
 }
 
 // ---- lint: the url-as-text half-fix ----
+// a half-fix = the visible text is NOTHING BUT a url, and that url is not the href. text that merely starts
+// with a url ("https://x.example (the spec, section 4)") is a label with words in it, never rewritten; and a
+// lone trailing slash is not a difference a reader can see.
+function halfFix(t, h) {
+  t = t.trim();   // md renders link text trimmed, so " https://x" IS a url-as-text half-fix
+  return /^https?:\/\/\S+$/.test(t) && t.replace(/\/$/, '') !== h.replace(/\/$/, '');
+}
+
 function lintScan(f) {
   const masked = maskCode(fs.readFileSync(f, 'utf8'));
   const out = [];
   let m;
   const reMd = /(?<!\!)\[([^\]]*)\]\(((?:[^()\s]|\([^()\s]*\))+)\)/g;
-  while ((m = reMd.exec(masked))) { const t = m[1].trim(), h = m[2]; if (/^https?:\/\//.test(t) && t !== h) out.push({ text: t, href: h }); }   // trim: md renders link text trimmed, so " https://x" IS a url-as-text half-fix
-  const reHtml = /<a\b[^>]*?href\s*=\s*(["']?)([^"'\s>]+)\1[^>]*>(.*?)<\/a>/gis;
-  while ((m = reHtml.exec(masked))) { const h = m[2]; const t = m[3].replace(/<[^>]*>/gs, '').trim(); if (/^https?:\/\//.test(t) && t !== h) out.push({ text: t, href: h }); }
+  const noTags = masked.replace(new RegExp(TMB_TAG, 'g'), '\0');   // nothing inside an html tag is markdown: an attribute value that looks like [text](url) is not a link
+  while ((m = reMd.exec(noTags))) { const t = m[1].trim(), h = m[2]; if (halfFix(t, h)) out.push({ text: t, href: h }); }
+  const reHtml = new RegExp(TMB_ANCHOR, 'gis');
+  out.unreadable = 0;   // html links whose opening tag could not be read: not checked, counted so the caller can say so
+  while ((m = reHtml.exec(masked))) {
+    const h = linkHref(m[1]);
+    if (h === null) { out.unreadable++; continue; }
+    if (!h) continue;   // no href: not a link
+    const t = labelText(m[2]).trim();
+    if (halfFix(t, h)) out.push({ text: t, href: h });
+  }
   return out;
 }
 
@@ -286,27 +351,39 @@ function cmdLint(args) {
   const f = args[0];
   if (!f) usage();
   if (!isFile(f)) die(`lint: no file '${f}'`);
-  let fixed = 0;
+  let fixed = 0, skipped = 0;
   if (FIX) {
     const before = lintScan(f).length;
     let s = fs.readFileSync(f, 'utf8');
-    const cr = new RegExp('(' + TMB_CR + ')|(?<!\\!)\\[([^\\]]*)\\]\\(((?:[^()\\s]|\\([^()\\s]*\\))+)\\)', 'gs');
-    s = s.replace(cr, (m, c, t, h) => c !== undefined ? c : ((/^https?:\/\//.test(t) && t !== h) ? `[${h}](${h})` : `[${t}](${h})`));
-    const ch = new RegExp('(' + TMB_CR + ')|(<a\\b[^>]*?href\\s*=\\s*["\']?)([^"\'\\s>]+)(["\']?[^>]*>)(.*?)(</a>)', 'gis');
-    s = s.replace(ch, (m, c, p, h, mid, t, q) => {
-      if (c !== undefined) return c;
-      const tt = t.replace(/<[^>]*>/gs, '');
-      return (/^https?:\/\//.test(tt) && tt !== h) ? `${p}${h}${mid}${h}${q}` : `${p}${h}${mid}${t}${q}`;
+    // code regions AND whole html tags go back untouched: the markdown pass never reads inside a tag
+    const cr = new RegExp('(' + TMB_CR + '|' + TMB_TAG + ')|(?<!\\!)\\[([^\\]]*)\\]\\(((?:[^()\\s]|\\([^()\\s]*\\))+)\\)', 'gs');
+    // swap only the url: spaces around it in the label stay, so the visible text is otherwise as written
+    const sync = (t, h) => t.match(/^\s*/)[0] + h + t.match(/\s*$/)[0];
+    s = s.replace(cr, (m, c, t, h) => (c !== undefined || !halfFix(t, h)) ? m : `[${sync(t, h)}](${h})`);
+    const ch = new RegExp('(' + TMB_CR + ')|' + TMB_ANCHOR, 'gis');
+    s = s.replace(ch, (m, c, open, t, close) => {
+      if (c !== undefined) return m;   // code
+      const h = linkHref(open);
+      if (!h) return m;                // a link that could not be read, or an anchor with no href
+      const tt = labelText(t);
+      if (!halfFix(tt, h)) return m;
+      // only a plain-text label is rewritten. one that holds markup (an image, a <b>) is left as written:
+      // replacing the label would delete that markup. it stays a reported half-fix, to be fixed by hand.
+      if (tt !== t) { skipped++; return m; }
+      return open + sync(t, h) + close;   // the opening tag and the closing tag go back byte for byte; only the label changes
     });
     fs.writeFileSync(f, s);
     fixed = before - lintScan(f).length;
   }
   const out = lintScan(f);
   if (JSON_OUT) {
-    if (out.length === 0) { process.stdout.write(JSON.stringify({ clean: true, fixed, offenders: [] }) + '\n'); return 0; }
-    process.stdout.write(JSON.stringify({ clean: false, fixed, offenders: out }) + '\n'); return 1;
+    const extra = Object.assign(FIX ? { skipped } : {}, { unreadable: out.unreadable });
+    if (out.length === 0) { process.stdout.write(JSON.stringify(Object.assign({ clean: true, fixed }, extra, { offenders: [] })) + '\n'); return 0; }
+    process.stdout.write(JSON.stringify(Object.assign({ clean: false, fixed }, extra, { offenders: out })) + '\n'); return 1;
   }
   if (FIX) process.stdout.write(`lint --fix: ${f} , synced ${fixed} url-as-text half-fix(es) to their href.\n`);
+  if (skipped) process.stderr.write(`lint --fix: left ${skipped} link(s) as written , the label holds markup (an image or another tag) next to the url, and rewriting it would delete that. fix by hand.\n`);
+  if (out.unreadable) process.stderr.write(`lint: ${f} , ${out.unreadable} html link(s) have an opening tag that could not be read (a quote that never closes, or an attribute that does not parse) , left as written and NOT checked. look at them by hand.\n`);
   if (out.length === 0) { if (!FIX) process.stdout.write(`lint: ${f} , clean (no url-as-visible-text half-fixes).\n`); return 0; }
   process.stderr.write(`lint: ${f} , a link shows a url as its visible text that differs from its href (run --fix, or sync manually):\n`);
   process.stderr.write(out.map(o => `  half-fix: ${o.text}  ->  ${o.href}`).join('\n') + '\n');
@@ -340,20 +417,34 @@ function protSplit(text) {
   // image [![alt](img)](href) | an inline link or image !?[..](..) | a whole html anchor | ANY other html
   // tag (<img>, <br>, autolinks <http..>, etc., caught broadly so the html side can't whack-a-mole). order
   // matters: the linked-image + whole-anchor patterns come before the narrower ones.
-  // peel a leading YAML frontmatter block (--- ... ---) so insert never matches a term in the title.
+  // peel a leading frontmatter block (yaml --- ... --- or toml +++ ... +++) so insert never matches a
+  // term in the title.
   let prefix = '';
-  if (/^---\r?\n/.test(text)) {
-    const m = text.match(/^---\r?\n[\s\S]*?\r?\n---(?:\r?\n|$)/);
-    if (m) { prefix = m[0]; text = text.slice(prefix.length); }
-  }
+  const fm = text.match(/^(---|\+\+\+)\r?\n[\s\S]*?\r?\n\1(?:\r?\n|$)/);
+  if (fm) { prefix = fm[0]; text = text.slice(prefix.length); }
+  const dest = '(?:[^()\\s]|\\([^()\\s]*\\))*(?:\\s+(?:"[^"]*"|\'[^\']*\'))?\\s*';   // a link target, with an optional "title"
   const prot = new RegExp('(' + TMB_CR
-    + '|\\[!\\[[^\\]]*\\]\\([^)]*\\)\\]\\((?:[^()\\s]|\\([^()\\s]*\\))*\\)'   // linked image [![alt](img)](href)
-    + '|!?\\[[^\\]]*\\]\\((?:[^()\\s]|\\([^()\\s]*\\))*\\)'                  // inline link OR image
-    + '|<a\\b[^>]*?>.*?<\\/a>'                                              // whole html anchor (protect its text too)
-    + '|<\\/?[a-zA-Z][^>]*>'                                               // any html tag (<img>, </p>, ...) + autolinks <http..>; the letter/slash start avoids matching math prose like "0 < n ... 2 > x"
-    + ')', 's');
+    + '|\\[!\\[[^\\]]*\\]\\([^)]*\\)\\]\\(' + dest + '\\)'                  // linked image [![alt](img)](href)
+    + '|!?\\[[^\\]]*\\]\\(' + dest + '\\)'                                  // inline link OR image
+    + '|!?\\[[^\\]]*\\]\\[[^\\]]*\\]'                                       // reference-style link or image [text][ref]
+    + '|^[ ]{0,3}\\[[^\\]]+\\]:[^\\n]*'                                     // a reference definition line [ref]: url
+    + '|' + TMB_A_WHOLE                                                     // whole html anchor (protect its text too)
+    + '|<head\\b[^>]*>.*?<\\/head>|<title\\b[^>]*>.*?<\\/title>'            // html that holds text which is not prose:
+    + '|<style\\b[^>]*>.*?<\\/style>|<script\\b[^>]*>.*?<\\/script>'        //   the head, a title, css, script
+    + '|' + TMB_TAG                                                         // any html tag (<img>, </p>, <!doctype>, ...) + autolinks <http..>
+    + '|https?:\\/\\/[^\\s<>"]+'                                            // a bare url, to the end of what a url can hold: it stops only at whitespace, < > or a double quote (an apostrophe, brackets and commas are url characters)
+    + ')', 'ims');
   const parts = text.split(prot); // odd indices = protected (code or existing link)
   return prefix ? ['', prefix].concat(parts) : parts; // leading frontmatter (if any) is a protected token
+}
+
+// the phrase as a WHOLE-WORD match: "ast" must not match inside "last". an edge is only guarded where the
+// phrase itself starts or ends with a word character, so "C++" and ".NET" still match as typed.
+function phraseRegex(phrase, flags) {
+  const W = '[\\p{L}\\p{N}_]';
+  const lead = new RegExp('^' + W, 'u').test(phrase) ? `(?<!${W})` : '';
+  const tail = new RegExp(W + '$', 'u').test(phrase) ? `(?!${W})` : '';
+  return new RegExp(lead + escapeRegex(phrase) + tail, 'u' + (flags || ''));
 }
 
 async function cmdInsert(args) {
@@ -361,23 +452,25 @@ async function cmdInsert(args) {
   if (!f || !phrase || !url) die('insert: usage , trustmebro insert <file> <phrase> <url>');
   if (!isFile(f)) die(`insert: no file '${f}'`);
   const src = fs.readFileSync(f, 'utf8');
-  const q = new RegExp(escapeRegex(phrase), 'g');
+  const q = phraseRegex(phrase, 'g');
   const parts = protSplit(src);
   let n = 0;
   for (let i = 0; i < parts.length; i++) { if (i % 2) continue; const mm = parts[i].match(q); if (mm) n += mm.length; }
-  if (n < 1) die(`insert: '${phrase}' not found in citable prose in ${f} (it may appear only inside code or an existing link, which trustmebro won't touch)`);
-  const { code } = await probe(url);
+  if (n < 1) die(`insert: '${phrase}' not found in citable prose in ${f} (it may appear only inside code, an existing link, or a longer word, none of which trustmebro will touch)`);
+  const { code, final } = await probe(url);
   if (code !== '200') die(`insert: ${url} -> HTTP ${code} (${codehint(code)}) , not inserting an unverified link`);
+  const redir = (final && norm(final) !== norm(url)) ? final : '';
   const html = /\.html?$/.test(f);
   const repl = html ? `<a href="${url}">${phrase}</a>` : `[${phrase}](${url})`;
   let done = false;
   for (let i = 0; i < parts.length && !done; i++) {
     if (i % 2) continue;
-    const q1 = new RegExp(escapeRegex(phrase));
+    const q1 = phraseRegex(phrase);
     if (q1.test(parts[i])) { parts[i] = parts[i].replace(q1, () => repl); done = true; }
   }
   fs.writeFileSync(f, parts.join(''));
   process.stdout.write(`insert: wrapped "${phrase}" -> ${url} in ${f}\n`);
+  if (redir) process.stderr.write(`insert: note , ${url} redirected to ${redir} , open the final page and confirm it still means the term (a dead page often redirects to a home page).\n`);
   if (n > 1) process.stderr.write(`insert: note , "${phrase}" has ${n} citable occurrences; linked the FIRST. pass a longer unique phrase to target another.\n`);
   return 0;
 }
@@ -391,8 +484,10 @@ async function cmdSweep(args) {
   if (!root) die(`sweep: not a git repo: ${dir}`);
   const r = root.trim();
   if (!gitOk(['-C', r, 'rev-parse', '--verify', `${base}^{commit}`])) die(`sweep: cannot resolve base ref '${base}'`);
-  const files = (gitOut(['-C', r, 'diff', '--name-only', base, '--', '*.md']) || '').split('\n').filter(Boolean);
-  if (files.length === 0) { process.stdout.write(`sweep: no changed .md files vs ${base}.\n`); return 0; }
+  // -z: paths come back NUL-separated and exactly as stored. without it git wraps a non-ascii name in quotes
+  // with octal escapes, which is not a path that exists on disk.
+  const files = (gitOut(['-C', r, 'diff', '--name-only', '-z', base, '--', '*.md', '*.html', '*.htm']) || '').split('\0').filter(Boolean);
+  if (files.length === 0) { process.stdout.write(`sweep: no changed .md / .html files vs ${base}.\n`); return 0; }
   let n = 0, pf = 0, lf = 0;
   for (const rel of files) {
     n++;
@@ -403,7 +498,7 @@ async function cmdSweep(args) {
     }
     try { if (lintScan(abs).length > 0) { process.stdout.write(`HALF-FIX       ${rel}\n`); lf++; } } catch {}
   }
-  process.stdout.write(`sweep: ${n} changed .md vs ${base} , ${pf} prose-changed, ${lf} half-fix.\n`);
+  process.stdout.write(`sweep: ${n} changed .md / .html vs ${base} , ${pf} prose-changed, ${lf} half-fix.\n`);
   return (pf === 0 && lf === 0) ? 0 : 1;
 }
 
@@ -493,6 +588,8 @@ function cmdPermalink(args) {
     sha = gitOut(['-C', dir, 'rev-parse', '--verify', `${ref}^{commit}`]);
     if (!sha) die(`cannot resolve ref '${ref}' in ${dir}`);
     sha = sha.trim();
+    // a named ref is the caller's choice, so this only warns (a commit reachable from a pushed tag alone is fine)
+    if (!shaIsPushed(dir, sha)) process.stderr.write(`trustmebro: note , ${ref} (${sha}) is not on any remote branch here , the permalink will 404 unless that commit is pushed.\n`);
   } else {
     sha = gitOut(['-C', dir, 'rev-parse', 'HEAD']);
     if (!sha) die(`cannot resolve HEAD in ${dir}`);
@@ -504,8 +601,9 @@ function cmdPermalink(args) {
   const n = (content == null || content === '') ? 0 : content.split('\n').length - (content.endsWith('\n') ? 1 : 0);
   const last = parseInt(end || start, 10);
   if (n === 0 || !(last <= n)) die(`line ${last} out of range (${p} has ${n} lines at ${sha})`);
-  if (end && end !== start) process.stdout.write(`https://github.com/${slug}/blob/${sha}/${p}#L${start}-L${end}\n`);
-  else process.stdout.write(`https://github.com/${slug}/blob/${sha}/${p}#L${start}\n`);
+  const up = p.split('/').map(encodeURIComponent).join('/');   // a space or # in a file name would break the url (and a markdown link)
+  if (end && end !== start) process.stdout.write(`https://github.com/${slug}/blob/${sha}/${up}#L${start}-L${end}\n`);
+  else process.stdout.write(`https://github.com/${slug}/blob/${sha}/${up}#L${start}\n`);
   return 0;
 }
 
