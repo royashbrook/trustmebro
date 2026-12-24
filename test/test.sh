@@ -555,5 +555,23 @@ shout="$("$TMB" sweep "$fix" "$shbase" 2>/dev/null)"; rc=$?
 { [ "$rc" -ne 0 ] && printf '%s' "$shout" | grep -q 'PROSE-CHANGED.*swh.html'; } && ok "sweep catches a prose change in a .html file" || bad "sweep ignored a changed .html file (got: $shout)"
 git -C "$fix" checkout -q swh.html
 
+# html: a ">" inside a quoted attribute value does not end the tag, so the attribute is never a match
+qa="$fix/qa.html"
+printf '<p data-note="a > raft">raft</p>\n' > "$qa"
+tmbs insert "$qa" raft https://ok.test/raft >/dev/null 2>&1
+same "$qa" '<p data-note="a > raft"><a href="https://ok.test/raft">raft</a></p>' && ok "insert skips a double-quoted attribute that holds a >" || bad "insert wrote into a quoted attribute (got: $(cat "$qa"))"
+printf "<p data-note='a > raft' class=\"x\">only words here</p>\n" > "$qa"
+tmbs insert "$qa" raft https://ok.test/raft >/dev/null 2>&1 && bad "insert wrapped a term found only in a single-quoted attribute" || ok "insert refuses a term found only in a single-quoted attribute that holds a >"
+same "$qa" "<p data-note='a > raft' class=\"x\">only words here</p>" && ok "quoted attribute left intact" || bad "insert corrupted a quoted attribute (got: $(cat "$qa"))"
+# an apostrophe in an unquoted attribute value does not swallow the text after the tag
+printf "<p title=it's>raft isn't hard</p>\n" > "$qa"
+tmbs insert "$qa" raft https://ok.test/raft >/dev/null 2>&1
+same "$qa" "<p title=it's><a href=\"https://ok.test/raft\">raft</a> isn't hard</p>" && ok "insert still finds prose after a tag with a stray apostrophe" || bad "insert lost the prose after a stray apostrophe (got: $(cat "$qa"))"
+# a doctype is a tag too
+printf '<!DOCTYPE html>\n<p>html is a format.</p>\n' > "$qa"
+tmbs insert "$qa" html https://ok.test/html >/dev/null 2>&1
+same "$qa" "$(printf '<!DOCTYPE html>\n<p><a href="https://ok.test/html">html</a> is a format.</p>')" && ok "insert skips the doctype" || bad "insert wrote into the doctype (got: $(cat "$qa"))"
+rm -f "$qa"
+
 echo "# done. failures: $fails"
 [ "$fails" -eq 0 ]

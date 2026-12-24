@@ -72,6 +72,12 @@ function shaIsPushed(dir, sha) {
 // code-skip as markdown), fenced ```/~~~ blocks, double/single inline code. everything that must skip code
 // consumes this one source so they can never diverge. ----
 const TMB_CR = /<!--.*?-->|<pre\b[^>]*>.*?<\/pre>|<code\b[^>]*>.*?<\/code>|(?:`{3,}|~{3,})[^\n]*\n.*?\n[ \t]*(?:`{3,}|~{3,})[^\n]*|``.*?``|`[^`\n]+`/.source;
+// ---- the ONE html-tag pattern (also <!doctype ..>, <?xml ..?> and autolinks <http..>). a quoted attribute
+// value may hold a ">", so a tag ends at the first ">" that is OUTSIDE quotes; a quote only opens a value
+// right after "=", so a stray apostrophe (title=it's) cannot swallow the text that follows. the second
+// alternative is the plain first-">" rule, for a tag whose quotes never close. the letter after "<" keeps
+// math prose like "0 < n ... 2 > x" from reading as a tag. ----
+const TMB_TAG = '<[\\/!?]?[a-zA-Z](?:=\\s*"[^"]*"|=\\s*\'[^\']*\'|[^>"\'])*>|<[\\/!?]?[a-zA-Z][^>]*>';
 function maskCode(s) { return s.replace(new RegExp(TMB_CR, 'gs'), ''); }
 function escapeRegex(s) { return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'); }
 
@@ -365,7 +371,7 @@ function protSplit(text) {
     + '|<a\\b[^>]*?>.*?<\\/a>'                                              // whole html anchor (protect its text too)
     + '|<head\\b[^>]*>.*?<\\/head>|<title\\b[^>]*>.*?<\\/title>'            // html that holds text which is not prose:
     + '|<style\\b[^>]*>.*?<\\/style>|<script\\b[^>]*>.*?<\\/script>'        //   the head, a title, css, script
-    + '|<\\/?[a-zA-Z][^>]*>'                                               // any html tag (<img>, </p>, ...) + autolinks <http..>; the letter/slash start avoids matching math prose like "0 < n ... 2 > x"
+    + '|' + TMB_TAG                                                         // any html tag (<img>, </p>, <!doctype>, ...) + autolinks <http..>
     + '|https?:\\/\\/[^\\s<>"\']+'                                          // a bare url
     + ')', 'ims');
   const parts = text.split(prot); // odd indices = protected (code or existing link)
