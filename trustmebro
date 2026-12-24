@@ -520,6 +520,8 @@ function cmdPermalink(args) {
     sha = gitOut(['-C', dir, 'rev-parse', '--verify', `${ref}^{commit}`]);
     if (!sha) die(`cannot resolve ref '${ref}' in ${dir}`);
     sha = sha.trim();
+    // a named ref is the caller's choice, so this only warns (a commit reachable from a pushed tag alone is fine)
+    if (!shaIsPushed(dir, sha)) process.stderr.write(`trustmebro: note , ${ref} (${sha}) is not on any remote branch here , the permalink will 404 unless that commit is pushed.\n`);
   } else {
     sha = gitOut(['-C', dir, 'rev-parse', 'HEAD']);
     if (!sha) die(`cannot resolve HEAD in ${dir}`);
@@ -531,8 +533,9 @@ function cmdPermalink(args) {
   const n = (content == null || content === '') ? 0 : content.split('\n').length - (content.endsWith('\n') ? 1 : 0);
   const last = parseInt(end || start, 10);
   if (n === 0 || !(last <= n)) die(`line ${last} out of range (${p} has ${n} lines at ${sha})`);
-  if (end && end !== start) process.stdout.write(`https://github.com/${slug}/blob/${sha}/${p}#L${start}-L${end}\n`);
-  else process.stdout.write(`https://github.com/${slug}/blob/${sha}/${p}#L${start}\n`);
+  const up = p.split('/').map(encodeURIComponent).join('/');   // a space or # in a file name would break the url (and a markdown link)
+  if (end && end !== start) process.stdout.write(`https://github.com/${slug}/blob/${sha}/${up}#L${start}-L${end}\n`);
+  else process.stdout.write(`https://github.com/${slug}/blob/${sha}/${up}#L${start}\n`);
   return 0;
 }
 

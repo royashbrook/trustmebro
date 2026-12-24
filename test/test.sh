@@ -535,5 +535,16 @@ printf 'see [ https://shown.example](https://real.example) ok.\n' > "$lb"
 same "$lb" 'see [https://real.example](https://real.example) ok.' && ok "lint --fix repairs a leading-whitespace half-fix" || bad "lint --fix left a half-fix it reports (got: $(cat "$lb"))"
 rm -f "$lb"
 
+# permalink: a file name with a space is url-encoded, and --ref on an unpushed commit warns
+printf 'a\nb\n' > "$fix/my file.txt"; git -C "$fix" add "my file.txt"; git -C "$fix" commit -qm spacefile
+psha="$(git -C "$fix" rev-parse HEAD)"
+got="$("$TMB" permalink "$fix" "my file.txt" 1 --ref HEAD 2>"$fix/perr")"
+[ "$got" = "https://github.com/acme/widget/blob/$psha/my%20file.txt#L1" ] && ok "permalink url-encodes a space in the path" || bad "permalink path encoding got: $got"
+grep -q 'not on any remote branch' "$fix/perr" && ok "permalink --ref warns on an unpushed commit" || bad "permalink --ref was silent on an unpushed commit"
+git -C "$fix" update-ref refs/remotes/origin/main HEAD
+"$TMB" permalink "$fix" "my file.txt" 1 --ref origin/main >/dev/null 2>"$fix/perr"
+grep -q 'not on any remote branch' "$fix/perr" && bad "permalink --ref warned on a pushed commit" || ok "permalink --ref is quiet on a pushed commit"
+rm -f "$fix/perr"
+
 echo "# done. failures: $fails"
 [ "$fails" -eq 0 ]
