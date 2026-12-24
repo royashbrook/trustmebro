@@ -495,5 +495,27 @@ out="$(tmbs insert "$rd" widget https://ok.test/w 2>&1)"
 printf '%s' "$out" | grep -q 'redirected' && bad "insert reported a redirect that did not happen" || ok "insert is quiet when the url did not redirect"
 rm -f "$rd"
 
+# prove: an image is content, not link markup. dropping one, adding one or swapping its file must FAIL
+pi="$fix/pimg.md"
+printf 'a ![cat](x.png) here and a dog.\n' > "$pi"; git -C "$fix" add pimg.md; git -C "$fix" commit -qm pimg
+printf 'a cat here and a dog.\n' > "$pi"
+"$TMB" prove "$pi" >/dev/null 2>&1 && bad "prove passed an image turned into plain text" || ok "prove fails when an image becomes plain text"
+printf 'a ![cat](x.png) here and a ![dog](y.png).\n' > "$pi"
+"$TMB" prove "$pi" >/dev/null 2>&1 && bad "prove passed a word turned into an image" || ok "prove fails when a word becomes an image"
+printf 'a ![cat](other.png) here and a dog.\n' > "$pi"
+"$TMB" prove "$pi" >/dev/null 2>&1 && bad "prove passed a swapped image file" || ok "prove fails when an image's file changes"
+# ...but putting a link around an image, or around a word next to it, is still only link markup
+printf 'a [![cat](x.png)](https://example.com/cat) here and a [dog](https://example.com/dog).\n' > "$pi"
+"$TMB" prove "$pi" >/dev/null 2>&1 && ok "prove passes when a link is put around an image" || bad "prove should pass a link added around an image"
+# the failure shows the changed line without needing a `diff` command on the PATH
+printf 'a ![cat](x.png) here and a bird.\n' > "$pi"
+nb="$(mktemp -d)"; ln -s "$(command -v node)" "$nb/node"; ln -s "$(command -v git)" "$nb/git"
+if PATH="$nb" git --version >/dev/null 2>&1; then
+  out="$(PATH="$nb" "$TMB" prove "$pi" 2>&1)"
+  { printf '%s' "$out" | grep -qF '< a ![cat](x.png) here and a dog.' && printf '%s' "$out" | grep -qF '> a ![cat](x.png) here and a bird.'; } && ok "prove shows the changed line with no diff command" || bad "prove showed no diff without a diff command (got: $out)"
+else ok "prove diff without a diff command (skipped, git does not run from a bare PATH here)"; fi
+rm -rf "$nb"
+git -C "$fix" checkout -q pimg.md
+
 echo "# done. failures: $fails"
 [ "$fails" -eq 0 ]

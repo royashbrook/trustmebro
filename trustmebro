@@ -226,7 +226,8 @@ function strip(text) {
   for (let i = 0; i < parts.length; i++) {
     if (i % 2) continue;
     parts[i] = parts[i]
-      .replace(/!?\[([^\]]*)\]\((?:[^()\s]|\([^()\s]*\))*\)/g, (m, t) => tok(t))   // inline link/image -> visible text
+      .replace(/\[(!\[[^\]]*\]\([^)]*\))\]\((?:[^()\s]|\([^()\s]*\))*\)/g, '$1')        // linked image -> the image (the link around it is markup)
+      .replace(/(?<!!)\[([^\]]*)\]\((?:[^()\s]|\([^()\s]*\))*\)/g, (m, t) => tok(t))   // inline link -> visible text. an image is content, not link markup: it stays as written
       .replace(/<a\b[^>]*?>(.*?)<\/a>/gis, (m, t) => tok(t))                       // html anchor -> visible text
       .replace(/^([ ]{0,3}\[[^\]]+\]:[ \t]+)\S+/gm, '$1<URL>');                    // ref-def target: markup
   }
@@ -260,13 +261,15 @@ function cmdProve(args) {
     return 0;
   }
   process.stderr.write(`prove: PROSE CHANGED in ${R.rel} , trustmebro must not rewrite prose. visible-text diff (- was, + now):\n`);
-  try {
-    const a = path.join(require('node:os').tmpdir(), 'tmb-o-' + process.pid);
-    const b = path.join(require('node:os').tmpdir(), 'tmb-n-' + process.pid);
-    fs.writeFileSync(a, olds + '\n'); fs.writeFileSync(b, news + '\n');
-    try { execFileSync('diff', [a, b], { stdio: ['ignore', 2, 2] }); } catch {}   // diff body -> stderr (stdout stays clean)
-    fs.rmSync(a, { force: true }); fs.rmSync(b, { force: true });
-  } catch {}
+  // show the changed lines ourselves (no external `diff`, which windows does not have): drop the lines
+  // the two texts share at the top and at the bottom, print what is left. diff body -> stderr.
+  const a = olds.split('\n'), b = news.split('\n');
+  let top = 0;
+  while (top < a.length && top < b.length && a[top] === b[top]) top++;
+  let end = 0;
+  while (end < a.length - top && end < b.length - top && a[a.length - 1 - end] === b[b.length - 1 - end]) end++;
+  const was = a.slice(top, a.length - end), now = b.slice(top, b.length - end);
+  process.stderr.write(`line ${top + 1}:\n` + was.map(l => `< ${l}\n`).join('') + '---\n' + now.map(l => `> ${l}\n`).join(''));
   process.exit(1);
 }
 
