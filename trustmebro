@@ -438,7 +438,9 @@ async function cmdSweep(args) {
   if (!root) die(`sweep: not a git repo: ${dir}`);
   const r = root.trim();
   if (!gitOk(['-C', r, 'rev-parse', '--verify', `${base}^{commit}`])) die(`sweep: cannot resolve base ref '${base}'`);
-  const files = (gitOut(['-C', r, 'diff', '--name-only', base, '--', '*.md', '*.html', '*.htm']) || '').split('\n').filter(Boolean);
+  // -z: paths come back NUL-separated and exactly as stored. without it git wraps a non-ascii name in quotes
+  // with octal escapes, which is not a path that exists on disk.
+  const files = (gitOut(['-C', r, 'diff', '--name-only', '-z', base, '--', '*.md', '*.html', '*.htm']) || '').split('\0').filter(Boolean);
   if (files.length === 0) { process.stdout.write(`sweep: no changed .md / .html files vs ${base}.\n`); return 0; }
   let n = 0, pf = 0, lf = 0;
   for (const rel of files) {

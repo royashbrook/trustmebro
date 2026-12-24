@@ -630,5 +630,18 @@ swout="$("$TMB" sweep "$fix" "$pabase" 2>/dev/null)"; rc=$?
 { [ "$rc" -ne 0 ] && printf '%s' "$swout" | grep -q 'PROSE-CHANGED  pa.html' && printf '%s' "$swout" | grep -q 'PROSE-CHANGED  pr.md' && printf '%s' "$swout" | grep -q 'PROSE-CHANGED  pm.md'; } && ok "sweep catches the swapped image targets" || bad "sweep passed swapped image targets (got: $swout)"
 git -C "$fix" checkout -q pa.html pr.md pm.md
 
+# sweep reads changed paths exactly as git stores them: a non-ascii name and a name with a space
+printf '<p>old text</p>\n' > "$fix/café.html"
+printf 'old text here.\n' > "$fix/my post.md"
+git -C "$fix" add 'café.html' 'my post.md'; git -C "$fix" commit -qm oddnames
+onbase="$(git -C "$fix" rev-parse HEAD)"
+printf '<p>new text</p>\n' > "$fix/café.html"
+printf 'new text here.\n' > "$fix/my post.md"
+swout="$("$TMB" sweep "$fix" "$onbase" 2>/dev/null)"; rc=$?
+{ [ "$rc" -ne 0 ] && printf '%s' "$swout" | grep -q 'PROSE-CHANGED  café.html'; } && ok "sweep checks a file with a non-ascii name" || bad "sweep mishandled a non-ascii file name (got: $swout)"
+printf '%s' "$swout" | grep -q 'DELETED.*caf' && bad "sweep called an edited non-ascii file deleted" || ok "sweep does not call an edited non-ascii file deleted"
+printf '%s' "$swout" | grep -q 'PROSE-CHANGED  my post.md' && ok "sweep checks a file with a space in its name" || bad "sweep mishandled a file name with a space (got: $swout)"
+git -C "$fix" checkout -q 'café.html' 'my post.md'
+
 echo "# done. failures: $fails"
 [ "$fails" -eq 0 ]
