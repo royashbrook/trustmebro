@@ -31,21 +31,21 @@ function die(msg) {
 function usage(code) {
   process.stderr.write(`trustmebro , verified citation links for an agent. The agent decides WHAT to cite; this builds + checks. Full doctrine: SKILL.md.
 
-  trustmebro verify <url> | trustmebro verify -   resolves? HTTP code + dead-vs-gated hint + redirect (batch: parallel, JSONL)
+  trustmebro verify <url> | trustmebro verify -   resolves? HTTP code + dead-vs-gated hint + redirect (batch: parallel, one line per url; --json for JSONL)
   trustmebro links <file>                   every link url (md / html href / refs / autolinks / bare), images excluded
-  trustmebro insert <file> <phrase> <url>   verify <url> + wrap the FIRST citable match (skips code + existing links)
-  trustmebro prove <file> [ref]             assert ONLY link markup changed vs ref (default HEAD); fails on any prose edit
+  trustmebro insert <file> <phrase> <url>   verify <url> + wrap the FIRST whole-word match in prose (skips code, existing links, urls)
+  trustmebro prove <file> [ref]             assert ONLY link markup changed vs ref (default HEAD); fails on any prose edit. the file must exist at ref
   trustmebro lint <file>                    catch the url-as-text half-fix (--fix syncs it)
   trustmebro flag <post> <reason...>        record a dead link / dubious claim (with its url) to .tmb-flags.md
   trustmebro check <post> [base]            optional audit: verify all links + prove + lint -> PASS/ISSUES
-  trustmebro sweep <repo-dir> <base>        prove + lint over every changed .md (batch backstop)
+  trustmebro sweep <repo-dir> <base>        prove + lint over every changed .md / .html (batch backstop)
   trustmebro preflight <repo-dir>           (code mode) slug / HEAD / pushed / visibility
   trustmebro permalink <repo-dir> <path> <start> [end] [--ref <ref>]   (code mode) sha-pinned, range-validated
   trustmebro version
 
 Flags: --json (links/verify/lint/check) , --crosscheck (verify) , --relative (links) , --fix (lint).
 Use -- to end flags when a phrase/reason IS a flag token: trustmebro insert post.md -- --fix <url>.
-Note: prove/flag/check/sweep need the file in a git repo; links/verify/lint do not.
+Note: prove/flag/sweep need the file in a git repo (check skips its prove step outside one); links/verify/lint/insert do not.
 `);
   process.exit(code == null ? 2 : code);
 }

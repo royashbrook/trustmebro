@@ -5,9 +5,9 @@ full playbook is [`SKILL.md`](SKILL.md).
 
 ## what trustmebro is (one line)
 
-you find the source behind a post's concrete claims and insert verified citation links, code (a
-SHA-pinned permalink with a line range) or an authoritative url, never inserting a link that doesn't
-resolve.
+you insert verified links into a post: an explainer for a term the reader would not know, an
+authoritative page behind a concrete claim, or (rarely) code as a SHA-pinned permalink with a line
+range. you never insert a link that doesn't resolve.
 
 ## dependencies, check first
 
@@ -41,15 +41,15 @@ git clone https://github.com/royashbrook/trustmebro
 chmod +x trustmebro/trustmebro
 ```
 
-then put `trustmebro/trustmebro` on your `PATH` (a `tmb` alias ships alongside), or move it into wherever your agent loads its tools/skills.
+then link the script into a directory on your `PATH` (`ln -s "$PWD/trustmebro/trustmebro" ~/.local/bin/trustmebro`; a `tmb` alias ships alongside), or put the whole clone, script and `SKILL.md` together, wherever your agent loads its tools/skills.
 
 - **Claude Code**, clone into `~/.claude/skills/trustmebro` and it auto-loads as a skill.
 - **anything else**, PATH or your tool's plugin/skill dir works the same; it's just a script.
 
 ## then read SKILL.md
 
-[`SKILL.md`](SKILL.md) is the contract + playbook: find citable claims, classify code vs external,
-resolve (the repo-discovery ladder), insert inline, verify every link, review the diff. the helper
+[`SKILL.md`](SKILL.md) is the contract + playbook: sweep the post for terms to explain and claims to
+back, resolve each to a source you have opened, insert inline, verify every link, review the diff. the helper
 (`trustmebro insert` / `prove` / `lint` / `verify`, plus `permalink` for code mode) only builds + checks links, you do the judgment. follow it directly.
 
 ## found this useful?
