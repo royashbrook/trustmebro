@@ -268,8 +268,9 @@ function strip(text) {
   for (let i = 0; i < parts.length; i++) {
     if (i % 2) continue;
     parts[i] = parts[i]
-      .replace(/\[(!\[[^\]]*\]\([^)]*\))\]\((?:[^()\s]|\([^()\s]*\))*\)/g, '$1')        // linked image -> the image (the link around it is markup)
-      .replace(/(?<!!)\[([^\]]*)\]\((?:[^()\s]|\([^()\s]*\))*\)/g, (m, t) => tok(t))   // inline link -> visible text. an image is content, not link markup: it stays as written
+      // the two markdown passes step over whole html tags (the first group): text inside a tag is never markdown
+      .replace(new RegExp('(' + TMB_TAG + ')|\\[(!\\[[^\\]]*\\]\\([^)]*\\))\\]\\((?:[^()\\s]|\\([^()\\s]*\\))*\\)', 'g'), (m, tag, img) => tag ? m : img)        // linked image -> the image (the link around it is markup)
+      .replace(new RegExp('(' + TMB_TAG + ')|(?<!!)\\[([^\\]]*)\\]\\((?:[^()\\s]|\\([^()\\s]*\\))*\\)', 'g'), (m, tag, t) => tag ? m : tok(t))   // inline link -> visible text. an image is content, not link markup: it stays as written
       .replace(new RegExp(TMB_ANCHOR, 'gis'), (m, open, t) => open === undefined ? m : tok(t))   // html anchor -> visible text (every attribute is markup). one whose opening tag cannot be read stays as written, so any change in it shows
       .replace(/^([ ]{0,3}\[([^\]]+)\]:[ \t]+)\S+/gm, (m, pre, ref) => imgRefs.has(label(ref)) ? m : pre + '<URL>');   // ref-def target: markup, unless an image uses it
   }
@@ -329,7 +330,8 @@ function lintScan(f) {
   const out = [];
   let m;
   const reMd = /(?<!\!)\[([^\]]*)\]\(((?:[^()\s]|\([^()\s]*\))+)\)/g;
-  while ((m = reMd.exec(masked))) { const t = m[1].trim(), h = m[2]; if (halfFix(t, h)) out.push({ text: t, href: h }); }
+  const noTags = masked.replace(new RegExp(TMB_TAG, 'g'), '\0');   // nothing inside an html tag is markdown: an attribute value that looks like [text](url) is not a link
+  while ((m = reMd.exec(noTags))) { const t = m[1].trim(), h = m[2]; if (halfFix(t, h)) out.push({ text: t, href: h }); }
   const reHtml = new RegExp(TMB_ANCHOR, 'gis');
   out.unreadable = 0;   // html links whose opening tag could not be read: not checked, counted so the caller can say so
   while ((m = reHtml.exec(masked))) {
@@ -350,8 +352,9 @@ function cmdLint(args) {
   if (FIX) {
     const before = lintScan(f).length;
     let s = fs.readFileSync(f, 'utf8');
-    const cr = new RegExp('(' + TMB_CR + ')|(?<!\\!)\\[([^\\]]*)\\]\\(((?:[^()\\s]|\\([^()\\s]*\\))+)\\)', 'gs');
-    s = s.replace(cr, (m, c, t, h) => c !== undefined ? c : (halfFix(t, h) ? `[${h}](${h})` : `[${t}](${h})`));
+    // code regions AND whole html tags go back untouched: the markdown pass never reads inside a tag
+    const cr = new RegExp('(' + TMB_CR + '|' + TMB_TAG + ')|(?<!\\!)\\[([^\\]]*)\\]\\(((?:[^()\\s]|\\([^()\\s]*\\))+)\\)', 'gs');
+    s = s.replace(cr, (m, c, t, h) => (c !== undefined || !halfFix(t, h)) ? m : `[${h}](${h})`);
     const ch = new RegExp('(' + TMB_CR + ')|' + TMB_ANCHOR, 'gis');
     s = s.replace(ch, (m, c, open, t, close) => {
       if (c !== undefined || open === undefined) return m;   // code, or a link whose opening tag could not be read

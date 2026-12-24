@@ -708,5 +708,25 @@ tmbs insert "$pt" raft https://ok.test/raft >/dev/null 2>&1
 same "$pt" '<p><a href="https://ok.test" title="a > raft">raft notes</a> and <a href="https://ok.test title=x>raft paper</a> on <a href="https://ok.test/raft">raft</a>.</p>' && ok "insert skips links whose opening tag holds a > or an unclosed quote" || bad "insert wrote inside an existing link (got: $(cat "$pt"))"
 git -C "$fix" checkout -q pt.html
 
+# ---- text inside an html tag is never markdown: an attribute value that looks like a link is not one ----
+ma="$fix/ma.html"
+mas='<a href="https://real.test" title="[https://old.test](https://hint.test)">the docs</a>'
+printf '%s\n' "$mas" > "$ma"
+"$TMB" lint "$ma" >/dev/null 2>&1 && ok "lint does not read a markdown link inside an attribute" || bad "lint read an attribute value as a markdown link"
+jout="$("$TMB" lint "$ma" --fix --json 2>/dev/null)"
+same "$ma" "$mas" && ok "lint --fix leaves an attribute value that looks like a markdown link alone" || bad "lint --fix rewrote an attribute value (got: $(cat "$ma"))"
+printf '%s' "$jout" | grep -q '"fixed":0' && ok "lint --fix reports nothing fixed inside an attribute" || bad "lint --fix counted a fix inside an attribute (got: $jout)"
+# the same in a markdown file, next to a real half-fix that still gets repaired
+printf '%s\n' 'see <img src="x.png" alt="[https://old.test](https://hint.test)"> and [https://old.test](https://real.test).' > "$fix/mb.md"
+"$TMB" lint "$fix/mb.md" --fix >/dev/null 2>&1
+same "$fix/mb.md" 'see <img src="x.png" alt="[https://old.test](https://hint.test)"> and [https://real.test](https://real.test).' && ok "lint --fix repairs the real link and skips the one inside a tag" || bad "lint --fix tag skip in markdown (got: $(cat "$fix/mb.md"))"
+rm -f "$fix/mb.md"
+# prove: a tag is compared as written, so link-shaped text inside an attribute is not reduced away
+printf '%s\n' '<p data-x="[t](https://old.test)">words</p>' > "$ma"
+git -C "$fix" add ma.html; git -C "$fix" commit -qm ma
+printf '%s\n' '<p data-x="[t](https://new.test)">words</p>' > "$ma"
+"$TMB" prove "$ma" >/dev/null 2>&1 && bad "prove read link-shaped text inside an attribute as a markdown link" || ok "prove fails when link-shaped text inside an attribute changes"
+git -C "$fix" checkout -q ma.html
+
 echo "# done. failures: $fails"
 [ "$fails" -eq 0 ]
