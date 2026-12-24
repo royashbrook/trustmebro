@@ -1,8 +1,12 @@
 #!/usr/bin/env bash
-# trustmebro test harness , offline (a throwaway fixture git repo). the one network test is guarded.
-# exits nonzero on any failure.
+# trustmebro test harness , offline (a throwaway fixture git repo). the tests that use the real network
+# are guarded and skip when it is down; the rest run against a stubbed fetch (test/stub-fetch.js).
+# needs bash, git, node and perl. exits nonzero on any failure.
 set -uo pipefail
 TMB="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")/.." && pwd)/trustmebro"
+STUB="$(dirname "$TMB")/test/stub-fetch.js"
+# tmbs = the tool with fetch stubbed: ok.test is 200, dead.test is 404, moved.test redirects, down.test never answers
+tmbs() { NODE_OPTIONS="--require \"$STUB\"" "$TMB" "$@"; }
 fails=0
 ok()  { printf 'ok   - %s\n' "$1"; }
 bad() { printf 'FAIL - %s\n' "$1"; fails=$((fails+1)); }
@@ -382,8 +386,8 @@ hp="$fix/article.html"; printf '<p>real prose names raft here.</p>\n<pre><code>e
 hl="$("$TMB" links "$hp")"
 { ! printf '%s' "$hl" | grep -q 'in-code'; } && ok "html <pre>/<code> masked from links" || bad "html code-region not masked: $hl"
 "$TMB" insert "$hp" "example" https://example.org >/dev/null 2>&1 && bad "insert wrapped a phrase only inside html <pre><code>" || ok "insert refuses a phrase only inside html <pre>/<code>"
-"$TMB" insert "$hp" "raft" https://raft.github.io >/dev/null 2>&1
-grep -qF '<a href="https://raft.github.io">raft</a>' "$hp" && ok "insert writes an <a href> anchor in a .html file" || bad "insert did not write html anchor"
+tmbs insert "$hp" "raft" https://ok.test/raft >/dev/null 2>&1
+grep -qF '<a href="https://ok.test/raft">raft</a>' "$hp" && ok "insert writes an <a href> anchor in a .html file" || bad "insert did not write html anchor"
 rm -f "$hp"
 
 # TMB_JOBS is scoped to verify/check/sweep: a stray value must NOT kill non-parallel commands...
