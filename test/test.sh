@@ -728,5 +728,19 @@ printf '%s\n' '<p data-x="[t](https://new.test)">words</p>' > "$ma"
 "$TMB" prove "$ma" >/dev/null 2>&1 && bad "prove read link-shaped text inside an attribute as a markdown link" || ok "prove fails when link-shaped text inside an attribute changes"
 git -C "$fix" checkout -q ma.html
 
+# prove and lint agree on what a readable link is: when lint counts a link as unreadable, prove compares it
+# as written, so a changed href inside it fails
+pu="$fix/pu.html"; n=0
+for open in '<a href="https://old.test" title=>' '<a href="https://old.test" =broken>' '<a href="https://old.test" data-note=bad<foo>'; do
+  n=$((n+1))
+  printf '%s\n' "${open}docs</a>" > "$pu"
+  git -C "$fix" add pu.html; git -C "$fix" commit -qm "pu$n"
+  "$TMB" lint "$pu" --json 2>/dev/null | grep -q '"unreadable":1' && ok "lint counts unreadable link $n" || bad "lint should count link $n as unreadable: $open"
+  "$TMB" prove "$pu" HEAD >/dev/null 2>&1 && ok "prove passes unreadable link $n when nothing changed" || bad "prove failed unchanged unreadable link $n"
+  perl -i -pe 's#old.test#new.test#' "$pu"
+  "$TMB" prove "$pu" >/dev/null 2>&1 && bad "prove passed a changed href in unreadable link $n: $open" || ok "prove fails on a changed href in unreadable link $n"
+  git -C "$fix" checkout -q pu.html
+done
+
 echo "# done. failures: $fails"
 [ "$fails" -eq 0 ]

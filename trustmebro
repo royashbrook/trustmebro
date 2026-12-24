@@ -104,6 +104,9 @@ function anchorHref(open) {
   }
   return href || '';
 }
+// the ONE decision on whether a matched link can be read, for lint (scan + fix) and prove alike: null when
+// its opening tag has no clean end (open is undefined) or its attributes do not parse, else its href ('' = none).
+function linkHref(open) { return open === undefined ? null : anchorHref(open); }
 // a link label with its tags taken out: what the reader sees
 function labelText(t) { return t.replace(new RegExp(TMB_TAG, 'g'), ''); }
 function maskCode(s) { return s.replace(new RegExp(TMB_CR, 'gs'), ''); }
@@ -271,7 +274,7 @@ function strip(text) {
       // the two markdown passes step over whole html tags (the first group): text inside a tag is never markdown
       .replace(new RegExp('(' + TMB_TAG + ')|\\[(!\\[[^\\]]*\\]\\([^)]*\\))\\]\\((?:[^()\\s]|\\([^()\\s]*\\))*\\)', 'g'), (m, tag, img) => tag ? m : img)        // linked image -> the image (the link around it is markup)
       .replace(new RegExp('(' + TMB_TAG + ')|(?<!!)\\[([^\\]]*)\\]\\((?:[^()\\s]|\\([^()\\s]*\\))*\\)', 'g'), (m, tag, t) => tag ? m : tok(t))   // inline link -> visible text. an image is content, not link markup: it stays as written
-      .replace(new RegExp(TMB_ANCHOR, 'gis'), (m, open, t) => open === undefined ? m : tok(t))   // html anchor -> visible text (every attribute is markup). one whose opening tag cannot be read stays as written, so any change in it shows
+      .replace(new RegExp(TMB_ANCHOR, 'gis'), (m, open, t) => linkHref(open) === null ? m : tok(t))   // html anchor -> visible text (every attribute is markup). one that cannot be read (the same call lint makes) stays as written, so any change in it shows
       .replace(/^([ ]{0,3}\[([^\]]+)\]:[ \t]+)\S+/gm, (m, pre, ref) => imgRefs.has(label(ref)) ? m : pre + '<URL>');   // ref-def target: markup, unless an image uses it
   }
   return parts.join('').replace(/\n+$/, '');   // drop trailing newline(s) so a pure EOF-newline delta (editors add one on save) isn't a false PROSE-CHANGED (perl's $() did this)
@@ -335,7 +338,7 @@ function lintScan(f) {
   const reHtml = new RegExp(TMB_ANCHOR, 'gis');
   out.unreadable = 0;   // html links whose opening tag could not be read: not checked, counted so the caller can say so
   while ((m = reHtml.exec(masked))) {
-    const h = m[4] !== undefined ? null : anchorHref(m[1]);
+    const h = linkHref(m[1]);
     if (h === null) { out.unreadable++; continue; }
     if (!h) continue;   // no href: not a link
     const t = labelText(m[2]).trim();
@@ -357,9 +360,9 @@ function cmdLint(args) {
     s = s.replace(cr, (m, c, t, h) => (c !== undefined || !halfFix(t, h)) ? m : `[${h}](${h})`);
     const ch = new RegExp('(' + TMB_CR + ')|' + TMB_ANCHOR, 'gis');
     s = s.replace(ch, (m, c, open, t, close) => {
-      if (c !== undefined || open === undefined) return m;   // code, or a link whose opening tag could not be read
-      const h = anchorHref(open);
-      if (!h) return m;
+      if (c !== undefined) return m;   // code
+      const h = linkHref(open);
+      if (!h) return m;                // a link that could not be read, or an anchor with no href
       const tt = labelText(t);
       if (!halfFix(tt, h)) return m;
       // only a plain-text label is rewritten. one that holds markup (an image, a <b>) is left as written:
