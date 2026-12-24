@@ -532,7 +532,7 @@ printf '[https://x.example](https://x.example/) and <a href="https://z.example">
 # --fix repairs the leading-whitespace half-fix that lint reports
 printf 'see [ https://shown.example](https://real.example) ok.\n' > "$lb"
 "$TMB" lint "$lb" --fix >/dev/null 2>&1
-same "$lb" 'see [https://real.example](https://real.example) ok.' && ok "lint --fix repairs a leading-whitespace half-fix" || bad "lint --fix left a half-fix it reports (got: $(cat "$lb"))"
+same "$lb" 'see [ https://real.example](https://real.example) ok.' && ok "lint --fix repairs a leading-whitespace half-fix" || bad "lint --fix left a half-fix it reports (got: $(cat "$lb"))"
 rm -f "$lb"
 
 # permalink: a file name with a space is url-encoded, and --ref on an unpushed commit warns
@@ -741,6 +741,18 @@ for open in '<a href="https://old.test" title=>' '<a href="https://old.test" =br
   "$TMB" prove "$pu" >/dev/null 2>&1 && bad "prove passed a changed href in unreadable link $n: $open" || ok "prove fails on a changed href in unreadable link $n"
   git -C "$fix" checkout -q pu.html
 done
+
+# lint --fix keeps the spaces around a url label: only the url changes, so prove still passes
+pd="$fix/pd.html"
+printf '%s\n' '<a href="https://real.test" title="hello"> https://old.test </a>' > "$pd"
+printf '%s\n' 'see [ https://old.test ](https://real.test) here.' > "$fix/pd.md"
+git -C "$fix" add pd.html pd.md; git -C "$fix" commit -qm padded
+"$TMB" lint "$pd" --fix >/dev/null 2>&1; "$TMB" lint "$fix/pd.md" --fix >/dev/null 2>&1
+same "$pd" '<a href="https://real.test" title="hello"> https://real.test </a>' && ok "lint --fix keeps the padding of an html url label" || bad "lint --fix dropped html label padding (got: $(cat "$pd"))"
+same "$fix/pd.md" 'see [ https://real.test ](https://real.test) here.' && ok "lint --fix keeps the padding of a markdown url label" || bad "lint --fix dropped markdown label padding (got: $(cat "$fix/pd.md"))"
+{ "$TMB" lint "$pd" >/dev/null 2>&1 && "$TMB" lint "$fix/pd.md" >/dev/null 2>&1; } && ok "padded labels are clean after --fix" || bad "padded labels still flagged after --fix"
+{ "$TMB" prove "$pd" >/dev/null 2>&1 && "$TMB" prove "$fix/pd.md" >/dev/null 2>&1; } && ok "prove passes after --fix on padded labels" || bad "prove failed after --fix on a padded label"
+git -C "$fix" checkout -q pd.html pd.md
 
 echo "# done. failures: $fails"
 [ "$fails" -eq 0 ]

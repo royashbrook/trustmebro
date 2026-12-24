@@ -357,7 +357,9 @@ function cmdLint(args) {
     let s = fs.readFileSync(f, 'utf8');
     // code regions AND whole html tags go back untouched: the markdown pass never reads inside a tag
     const cr = new RegExp('(' + TMB_CR + '|' + TMB_TAG + ')|(?<!\\!)\\[([^\\]]*)\\]\\(((?:[^()\\s]|\\([^()\\s]*\\))+)\\)', 'gs');
-    s = s.replace(cr, (m, c, t, h) => (c !== undefined || !halfFix(t, h)) ? m : `[${h}](${h})`);
+    // swap only the url: spaces around it in the label stay, so the visible text is otherwise as written
+    const sync = (t, h) => t.match(/^\s*/)[0] + h + t.match(/\s*$/)[0];
+    s = s.replace(cr, (m, c, t, h) => (c !== undefined || !halfFix(t, h)) ? m : `[${sync(t, h)}](${h})`);
     const ch = new RegExp('(' + TMB_CR + ')|' + TMB_ANCHOR, 'gis');
     s = s.replace(ch, (m, c, open, t, close) => {
       if (c !== undefined) return m;   // code
@@ -368,7 +370,7 @@ function cmdLint(args) {
       // only a plain-text label is rewritten. one that holds markup (an image, a <b>) is left as written:
       // replacing the label would delete that markup. it stays a reported half-fix, to be fixed by hand.
       if (tt !== t) { skipped++; return m; }
-      return open + h + close;   // the opening tag and the closing tag go back byte for byte; only the label changes
+      return open + sync(t, h) + close;   // the opening tag and the closing tag go back byte for byte; only the label changes
     });
     fs.writeFileSync(f, s);
     fixed = before - lintScan(f).length;
