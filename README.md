@@ -69,7 +69,7 @@ so trustmebro isn't fully deterministic, and that's by design: the *judgment* (W
 
 ## what it doesn't do
 
-- **it never rewrites your prose.** `tmb prove` reduces the doc to its reader-visible text and asserts it's the same as before - only link markup may change. two things count as link markup: where a link points, and a link's visible text when that text is itself a url (so a url shown as text can be corrected along with its href). that also means `prove` passes when an existing link is repointed or removed, not only when one is added, so still read the diff. images are content: adding, removing or swapping one fails.
+- **it never rewrites your prose.** `tmb prove` reduces the doc to its reader-visible text and asserts it's the same as before - only link markup may change. two things count as link markup: where a link points, and a link's visible text when that text is itself a url (so a url shown as text can be corrected along with its href). that also means `prove` passes when an existing link is repointed or removed, not only when one is added, so still read the diff. images are content: adding, removing or swapping one fails. every attribute of an html link is markup too, so a changed `title` (the tooltip) passes. an html link whose opening tag can't be read, such as one with a quote that never closes, is compared exactly as written.
 - **it doesn't fact-check.** trustmebro adds + verifies *links*; whether a claim is *true* is the reader's call, made from the source - not trustmebro's.
 - **the suggestions aren't the tool.** an agent driving trustmebro might also propose other edits (a rewrite, a missing section); that's the agent's doing - the `tmb` script itself only ever touches link markup. the one case where it changes text you can see: `tmb lint --fix` rewrites a link whose visible text is a url that differs from its href, so the text shows the url the link really goes to. it does that only when the label is plain text; a label that also holds an image or another tag is left as written and reported for you to fix by hand.
 
@@ -102,7 +102,7 @@ the agent decides *what* to cite; the script does the mechanics. the command is 
 
 ```sh
 tmb verify <url> | tmb verify -    # resolves? HTTP code + dead-vs-gated hint + redirect (batch: parallel, one text line per url; add --json for JSONL)
-tmb links <file>                   # every link url (md / html / refs / autolinks / bare), images excluded
+tmb links <file>                   # every link url (md / html / refs / autolinks / bare), images excluded. html: any attribute ending in href, so a data-href url is listed too
 tmb insert <file> <phrase> <url>   # safe add: verify url + wrap the FIRST whole-word match in prose (skips code, existing links, urls)
 tmb prove <file> [ref]             # assert ONLY link markup changed vs ref (default HEAD) - fails on any prose edit; the file must be committed at ref
 tmb lint <file>                    # catch the half-fix: visible text is a url that differs from its href (--fix syncs it)
