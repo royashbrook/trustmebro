@@ -546,5 +546,14 @@ git -C "$fix" update-ref refs/remotes/origin/main HEAD
 grep -q 'not on any remote branch' "$fix/perr" && bad "permalink --ref warned on a pushed commit" || ok "permalink --ref is quiet on a pushed commit"
 rm -f "$fix/perr"
 
+# sweep covers changed .html files too, not only .md
+printf '<p>the cat sat on the mat.</p>\n' > "$fix/swh.html"
+git -C "$fix" add swh.html; git -C "$fix" commit -qm sweephtml
+shbase="$(git -C "$fix" rev-parse HEAD)"
+printf '<p>the dog sat on the mat.</p>\n' > "$fix/swh.html"
+shout="$("$TMB" sweep "$fix" "$shbase" 2>/dev/null)"; rc=$?
+{ [ "$rc" -ne 0 ] && printf '%s' "$shout" | grep -q 'PROSE-CHANGED.*swh.html'; } && ok "sweep catches a prose change in a .html file" || bad "sweep ignored a changed .html file (got: $shout)"
+git -C "$fix" checkout -q swh.html
+
 echo "# done. failures: $fails"
 [ "$fails" -eq 0 ]

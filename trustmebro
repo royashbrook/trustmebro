@@ -418,8 +418,8 @@ async function cmdSweep(args) {
   if (!root) die(`sweep: not a git repo: ${dir}`);
   const r = root.trim();
   if (!gitOk(['-C', r, 'rev-parse', '--verify', `${base}^{commit}`])) die(`sweep: cannot resolve base ref '${base}'`);
-  const files = (gitOut(['-C', r, 'diff', '--name-only', base, '--', '*.md']) || '').split('\n').filter(Boolean);
-  if (files.length === 0) { process.stdout.write(`sweep: no changed .md files vs ${base}.\n`); return 0; }
+  const files = (gitOut(['-C', r, 'diff', '--name-only', base, '--', '*.md', '*.html', '*.htm']) || '').split('\n').filter(Boolean);
+  if (files.length === 0) { process.stdout.write(`sweep: no changed .md / .html files vs ${base}.\n`); return 0; }
   let n = 0, pf = 0, lf = 0;
   for (const rel of files) {
     n++;
@@ -430,7 +430,7 @@ async function cmdSweep(args) {
     }
     try { if (lintScan(abs).length > 0) { process.stdout.write(`HALF-FIX       ${rel}\n`); lf++; } } catch {}
   }
-  process.stdout.write(`sweep: ${n} changed .md vs ${base} , ${pf} prose-changed, ${lf} half-fix.\n`);
+  process.stdout.write(`sweep: ${n} changed .md / .html vs ${base} , ${pf} prose-changed, ${lf} half-fix.\n`);
   return (pf === 0 && lf === 0) ? 0 : 1;
 }
 
