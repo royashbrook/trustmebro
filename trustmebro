@@ -225,7 +225,7 @@ function extractLinks(masked) {
   // -> a dead .../Paxos_). the structural extractors above already captured those correctly.
   const bareSrc = masked
     .replace(/\[[^\]]*\]\((?:[^()\s]|\([^()\s]*\))*\)/g, ' ')      // inline links/images
-    .replace(/<a\b[^>]*?>.*?<\/a>/gis, ' ')                        // html anchors
+    .replace(new RegExp(TMB_A_WHOLE, 'gis'), ' ')                  // html anchors
     .replace(/href\s*=\s*(["'])[^"']*\1/gi, ' ')                   // stray href attrs
     .replace(/<https?:\/\/[^>\s]+>/g, ' ')                         // autolinks
     .replace(/^[ ]{0,3}\[[^\]]+\]:[ \t]+\S+/gm, ' ');             // ref-def targets
@@ -270,7 +270,7 @@ function strip(text) {
     parts[i] = parts[i]
       .replace(/\[(!\[[^\]]*\]\([^)]*\))\]\((?:[^()\s]|\([^()\s]*\))*\)/g, '$1')        // linked image -> the image (the link around it is markup)
       .replace(/(?<!!)\[([^\]]*)\]\((?:[^()\s]|\([^()\s]*\))*\)/g, (m, t) => tok(t))   // inline link -> visible text. an image is content, not link markup: it stays as written
-      .replace(/<a\b[^>]*?>(.*?)<\/a>/gis, (m, t) => tok(t))                       // html anchor -> visible text
+      .replace(new RegExp(TMB_ANCHOR, 'gis'), (m, open, t) => open === undefined ? m : tok(t))   // html anchor -> visible text (every attribute is markup). one whose opening tag cannot be read stays as written, so any change in it shows
       .replace(/^([ ]{0,3}\[([^\]]+)\]:[ \t]+)\S+/gm, (m, pre, ref) => imgRefs.has(label(ref)) ? m : pre + '<URL>');   // ref-def target: markup, unless an image uses it
   }
   return parts.join('').replace(/\n+$/, '');   // drop trailing newline(s) so a pure EOF-newline delta (editors add one on save) isn't a false PROSE-CHANGED (perl's $() did this)
@@ -420,7 +420,7 @@ function protSplit(text) {
     + '|!?\\[[^\\]]*\\]\\(' + dest + '\\)'                                  // inline link OR image
     + '|!?\\[[^\\]]*\\]\\[[^\\]]*\\]'                                       // reference-style link or image [text][ref]
     + '|^[ ]{0,3}\\[[^\\]]+\\]:[^\\n]*'                                     // a reference definition line [ref]: url
-    + '|<a\\b[^>]*?>.*?<\\/a>'                                              // whole html anchor (protect its text too)
+    + '|' + TMB_A_WHOLE                                                     // whole html anchor (protect its text too)
     + '|<head\\b[^>]*>.*?<\\/head>|<title\\b[^>]*>.*?<\\/title>'            // html that holds text which is not prose:
     + '|<style\\b[^>]*>.*?<\\/style>|<script\\b[^>]*>.*?<\\/script>'        //   the head, a title, css, script
     + '|' + TMB_TAG                                                         // any html tag (<img>, </p>, <!doctype>, ...) + autolinks <http..>

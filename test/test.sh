@@ -687,5 +687,26 @@ jout="$("$TMB" lint "$la" --json 2>/dev/null)"
 printf '%s' "$jout" | grep -q '"unreadable":1' && ok "lint --json counts the unreadable tag" || bad "lint --json unreadable count (got: $jout)"
 rm -f "$la"
 
+# prove reads an html link's opening tag with the same rule: every attribute is markup, the label is text
+pt="$fix/pt.html"
+printf '%s\n' '<p>see <a data-href="https://hint.test/old" href="https://ok.test/old" title="a > old tip">https://ok.test/old</a> now.</p>' > "$pt"
+git -C "$fix" add pt.html; git -C "$fix" commit -qm ptags
+printf '%s\n' '<p>see <a data-href="https://hint.test/new" href="https://ok.test/new" title="a > new tip">https://ok.test/new</a> now.</p>' > "$pt"
+"$TMB" prove "$pt" >/dev/null 2>&1 && ok "prove passes when only attributes and the shown url of a link change" || bad "prove read an attribute after a > as visible text"
+printf '%s\n' '<p>see <a data-href="https://hint.test/old" href="https://ok.test/old" title="a > old tip">the docs</a> now.</p>' > "$pt"
+"$TMB" prove "$pt" >/dev/null 2>&1 && bad "prove passed a changed label behind a > in an attribute" || ok "prove fails when the label of such a link changes"
+# a link whose opening tag cannot be read is compared as written: nothing in it may change
+printf '%s\n' '<p>see <a href="https://ok.test/old title=x>the docs</a> now.</p>' > "$pt"
+git -C "$fix" add pt.html; git -C "$fix" commit -qm ptags2
+"$TMB" prove "$pt" HEAD >/dev/null 2>&1 && ok "prove passes an unreadable tag that did not change" || bad "prove failed an unchanged file"
+printf '%s\n' '<p>see <a href="https://ok.test/new title=x>the docs</a> now.</p>' > "$pt"
+"$TMB" prove "$pt" >/dev/null 2>&1 && bad "prove passed a change inside a tag it cannot read" || ok "prove fails on a change inside a tag it cannot read"
+git -C "$fix" checkout -q pt.html
+# insert still treats the label of such links as taken
+printf '%s\n' '<p><a href="https://ok.test" title="a > raft">raft notes</a> and <a href="https://ok.test title=x>raft paper</a> on raft.</p>' > "$pt"
+tmbs insert "$pt" raft https://ok.test/raft >/dev/null 2>&1
+same "$pt" '<p><a href="https://ok.test" title="a > raft">raft notes</a> and <a href="https://ok.test title=x>raft paper</a> on <a href="https://ok.test/raft">raft</a>.</p>' && ok "insert skips links whose opening tag holds a > or an unclosed quote" || bad "insert wrote inside an existing link (got: $(cat "$pt"))"
+git -C "$fix" checkout -q pt.html
+
 echo "# done. failures: $fails"
 [ "$fails" -eq 0 ]
