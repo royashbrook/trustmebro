@@ -340,18 +340,23 @@ function protSplit(text) {
   // image [![alt](img)](href) | an inline link or image !?[..](..) | a whole html anchor | ANY other html
   // tag (<img>, <br>, autolinks <http..>, etc., caught broadly so the html side can't whack-a-mole). order
   // matters: the linked-image + whole-anchor patterns come before the narrower ones.
-  // peel a leading YAML frontmatter block (--- ... ---) so insert never matches a term in the title.
+  // peel a leading frontmatter block (yaml --- ... --- or toml +++ ... +++) so insert never matches a
+  // term in the title.
   let prefix = '';
-  if (/^---\r?\n/.test(text)) {
-    const m = text.match(/^---\r?\n[\s\S]*?\r?\n---(?:\r?\n|$)/);
-    if (m) { prefix = m[0]; text = text.slice(prefix.length); }
-  }
+  const fm = text.match(/^(---|\+\+\+)\r?\n[\s\S]*?\r?\n\1(?:\r?\n|$)/);
+  if (fm) { prefix = fm[0]; text = text.slice(prefix.length); }
+  const dest = '(?:[^()\\s]|\\([^()\\s]*\\))*(?:\\s+(?:"[^"]*"|\'[^\']*\'))?\\s*';   // a link target, with an optional "title"
   const prot = new RegExp('(' + TMB_CR
-    + '|\\[!\\[[^\\]]*\\]\\([^)]*\\)\\]\\((?:[^()\\s]|\\([^()\\s]*\\))*\\)'   // linked image [![alt](img)](href)
-    + '|!?\\[[^\\]]*\\]\\((?:[^()\\s]|\\([^()\\s]*\\))*\\)'                  // inline link OR image
+    + '|\\[!\\[[^\\]]*\\]\\([^)]*\\)\\]\\(' + dest + '\\)'                  // linked image [![alt](img)](href)
+    + '|!?\\[[^\\]]*\\]\\(' + dest + '\\)'                                  // inline link OR image
+    + '|!?\\[[^\\]]*\\]\\[[^\\]]*\\]'                                       // reference-style link or image [text][ref]
+    + '|^[ ]{0,3}\\[[^\\]]+\\]:[^\\n]*'                                     // a reference definition line [ref]: url
     + '|<a\\b[^>]*?>.*?<\\/a>'                                              // whole html anchor (protect its text too)
+    + '|<head\\b[^>]*>.*?<\\/head>|<title\\b[^>]*>.*?<\\/title>'            // html that holds text which is not prose:
+    + '|<style\\b[^>]*>.*?<\\/style>|<script\\b[^>]*>.*?<\\/script>'        //   the head, a title, css, script
     + '|<\\/?[a-zA-Z][^>]*>'                                               // any html tag (<img>, </p>, ...) + autolinks <http..>; the letter/slash start avoids matching math prose like "0 < n ... 2 > x"
-    + ')', 's');
+    + '|https?:\\/\\/[^\\s<>"\']+'                                          // a bare url
+    + ')', 'ims');
   const parts = text.split(prot); // odd indices = protected (code or existing link)
   return prefix ? ['', prefix].concat(parts) : parts; // leading frontmatter (if any) is a protected token
 }

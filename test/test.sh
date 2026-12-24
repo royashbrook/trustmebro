@@ -441,7 +441,50 @@ out="$(tmbs insert "$iw" raft https://ok.test/raft 2>&1)"
 printf 'raft is simple.\n' > "$iw"
 tmbs insert "$iw" raft https://dead.test/raft >/dev/null 2>&1 && bad "insert accepted a dead url" || ok "insert refuses a dead url"
 same "$iw" 'raft is simple.' && ok "a refused insert leaves the file alone" || bad "refused insert changed the file"
+
+# inline code and a fenced block are skipped; the prose occurrence after them is wrapped
+printf 'run `raft init` first.\n\n```\nraft start\n```\n\nthen raft works.\n' > "$iw"
+tmbs insert "$iw" raft https://ok.test/raft >/dev/null 2>&1
+same "$iw" "$(printf 'run `raft init` first.\n\n```\nraft start\n```\n\nthen [raft](https://ok.test/raft) works.')" && ok "insert skips inline code and a fenced block" || bad "insert touched code (got: $(cat "$iw"))"
+# an existing link: neither its text nor its url is touched
+printf 'read [the raft paper](https://x.example/raft.pdf) on raft.\n' > "$iw"
+tmbs insert "$iw" raft https://ok.test/raft >/dev/null 2>&1
+same "$iw" 'read [the raft paper](https://x.example/raft.pdf) on [raft](https://ok.test/raft).' && ok "insert skips an existing link's text and url" || bad "insert touched an existing link (got: $(cat "$iw"))"
+# the same, for a link that carries a title
+printf 'read [the raft paper](https://x.example/raft.pdf "the raft paper") on raft.\n' > "$iw"
+tmbs insert "$iw" raft https://ok.test/raft >/dev/null 2>&1
+same "$iw" 'read [the raft paper](https://x.example/raft.pdf "the raft paper") on [raft](https://ok.test/raft).' && ok "insert skips a link that has a title" || bad "insert broke a titled link (got: $(cat "$iw"))"
+# the same, for a reference-style link and its definition line
+printf 'read [the raft paper][raft] on raft.\n\n[raft]: https://x.example/raft.pdf\n' > "$iw"
+tmbs insert "$iw" raft https://ok.test/raft >/dev/null 2>&1
+same "$iw" "$(printf 'read [the raft paper][raft] on [raft](https://ok.test/raft).\n\n[raft]: https://x.example/raft.pdf')" && ok "insert skips a reference-style link and its definition" || bad "insert broke a reference-style link (got: $(cat "$iw"))"
+# a bare url is left whole
+printf 'see https://en.example/wiki/Paxos for Paxos.\n' > "$iw"
+tmbs insert "$iw" Paxos https://ok.test/p >/dev/null 2>&1
+same "$iw" 'see https://en.example/wiki/Paxos for [Paxos](https://ok.test/p).' && ok "insert skips a bare url" || bad "insert linked inside a bare url (got: $(cat "$iw"))"
+printf 'see https://en.example/wiki/Paxos for more.\n' > "$iw"
+tmbs insert "$iw" Paxos https://ok.test/p >/dev/null 2>&1 && bad "insert wrapped a term found only in a bare url" || ok "insert refuses a term found only in a bare url"
+same "$iw" 'see https://en.example/wiki/Paxos for more.' && ok "bare url left intact" || bad "insert corrupted a bare url (got: $(cat "$iw"))"
+# toml frontmatter (+++) is skipped like yaml frontmatter
+printf -- '+++\ntitle = "raft post"\n+++\n\nraft is nice.\n' > "$iw"
+tmbs insert "$iw" raft https://ok.test/raft >/dev/null 2>&1
+same "$iw" "$(printf -- '+++\ntitle = "raft post"\n+++\n\n[raft](https://ok.test/raft) is nice.')" && ok "insert skips toml frontmatter" || bad "insert linked inside toml frontmatter (got: $(cat "$iw"))"
 rm -f "$iw"
+
+# html: a tag's name and its attributes are never touched
+ih="$fix/ih.html"
+printf '<section class="section">a section here</section>\n' > "$ih"
+tmbs insert "$ih" section https://ok.test/s >/dev/null 2>&1
+same "$ih" '<section class="section">a <a href="https://ok.test/s">section</a> here</section>' && ok "insert skips an html tag name and attribute" || bad "insert touched an html tag (got: $(cat "$ih"))"
+# html: an existing anchor's text and href are never touched
+printf '<p><a href="https://x.example/raft">the raft paper</a> on raft.</p>\n' > "$ih"
+tmbs insert "$ih" raft https://ok.test/raft >/dev/null 2>&1
+same "$ih" '<p><a href="https://x.example/raft">the raft paper</a> on <a href="https://ok.test/raft">raft</a>.</p>' && ok "insert skips an existing html anchor" || bad "insert touched an html anchor (got: $(cat "$ih"))"
+# html: text inside <title>, <style> and <script> is not prose
+printf '<html><head><title>raft explained</title></head>\n<body><style>.raft{color:red}</style><script>var raft = 1;</script>\n<p>raft is nice.</p></body></html>\n' > "$ih"
+tmbs insert "$ih" raft https://ok.test/raft >/dev/null 2>&1
+same "$ih" "$(printf '<html><head><title>raft explained</title></head>\n<body><style>.raft{color:red}</style><script>var raft = 1;</script>\n<p><a href="https://ok.test/raft">raft</a> is nice.</p></body></html>')" && ok "insert skips <title>, <style> and <script>" || bad "insert linked inside title/style/script (got: $(cat "$ih"))"
+rm -f "$ih"
 
 echo "# done. failures: $fails"
 [ "$fails" -eq 0 ]
